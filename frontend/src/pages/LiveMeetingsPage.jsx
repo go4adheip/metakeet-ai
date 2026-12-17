@@ -95,6 +95,15 @@ export function LiveMeetingsPage() {
         </div>
 
         <div className="header-actions">
+          <a
+            href="/?teamsSidePanel=1"
+            target="_blank"
+            rel="noreferrer"
+            className="secondary-button"
+          >
+            <Video size={16} />
+            Preview Teams Side Panel
+          </a>
           <button
             type="button"
             className="secondary-button"

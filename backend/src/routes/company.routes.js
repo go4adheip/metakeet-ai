@@ -140,4 +140,30 @@ router.get(
   }
 );
 
+router.get(
+  "/security-overview",
+  requireRole(["Super Admin", "Company Admin", "Manager"]),
+  async (req, res, next) => {
+    try {
+      const company = await repository.getCompany(req.companyId);
+      const logs = await repository.listAuditLogs(req.companyId);
+      const integrations = await repository.listIntegrations(req.companyId);
+      const recordings = await repository.listRecordings(req.companyId);
+
+      res.json({
+        companyId: req.companyId,
+        tenantIsolation: "strict-company-id-scoping",
+        passwordHashing: "bcrypt",
+        oauthTokenEncryption: "AES-256-GCM",
+        retentionDays: company?.settings?.retentionDays || 90,
+        connectedIntegrations: integrations.filter((i) => i.status === "Connected").length,
+        storedRecordings: recordings.length,
+        auditLogCount: logs.length,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 export default router;

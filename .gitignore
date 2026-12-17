@@ -2,4 +2,7 @@ node_modules/
 dist/
 .env
 storage/
+.venv/
+__pycache__/
+*.pyc
 *.log

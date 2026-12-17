@@ -1,0 +1,40 @@
+{
+  "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.17",
+  "version": "2.0.0",
+  "id": "c394b1e0-88a1-4e72-9d01-202600000002",
+  "developer": {
+    "name": "METAKEET AI",
+    "websiteUrl": "https://your-production-domain.com",
+    "privacyUrl": "https://your-production-domain.com/privacy",
+    "termsOfUseUrl": "https://your-production-domain.com/terms"
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "name": {
+    "short": "METAKEET AI",
+    "full": "METAKEET AI — Enterprise Meeting Intelligence"
+  },
+  "description": {
+    "short": "Microsoft 365 tenant-authorized meeting intelligence & action tracking.",
+    "full": "Captures permitted Microsoft Teams meeting transcripts, tracks commitments in PostgreSQL, and prepares human-approved follow-up emails."
+  },
+  "accentColor": "#2563EB",
+  "configurableTabs": [
+    {
+      "configurationUrl": "https://your-production-domain.com/?teamsSidePanel=1",
+      "canUpdateConfiguration": true,
+      "scopes": ["groupchat", "team"],
+      "context": ["meetingSidePanel", "meetingChatTab", "meetingStage"]
+    }
+  ],
+  "permissions": ["identity", "messageTeamMembers"],
+  "devicePermissions": ["media"],
+  "validDomains": ["your-production-domain.com"],
+  "webApplicationInfo": {
+    "id": "YOUR-AZURE-ENTRA-CLIENT-ID",
+    "resource": "api://your-production-domain.com/YOUR-AZURE-ENTRA-CLIENT-ID"
+  }
+}

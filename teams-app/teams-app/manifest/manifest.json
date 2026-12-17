@@ -1,0 +1,53 @@
+{
+  "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.17",
+  "version": "1.0.0",
+  "id": "a7f3c8e2-4b21-4c9a-9e10-202600000001",
+  "developer": {
+    "name": "METAKEET AI",
+    "websiteUrl": "https://metakeet.ai",
+    "privacyUrl": "https://metakeet.ai/privacy",
+    "termsOfUseUrl": "https://metakeet.ai/terms"
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "name": {
+    "short": "METAKEET AI",
+    "full": "METAKEET AI — Meeting Intelligence & Action Tracking"
+  },
+  "description": {
+    "short": "Turn Microsoft Teams meetings into decisions, tasks, and follow-up emails.",
+    "full": "METAKEET AI captures permitted meeting transcripts, extracts decisions and action items, tracks continuity from previous meetings, and drafts human-approved follow-up emails directly inside the Microsoft Teams meeting side panel."
+  },
+  "accentColor": "#2563EB",
+  "configurableTabs": [
+    {
+      "configurationUrl": "https://localhost:5173/?teamsSidePanel=1&config=1",
+      "canUpdateConfiguration": true,
+      "scopes": ["groupchat", "team"],
+      "context": [
+        "meetingSidePanel",
+        "meetingChatTab",
+        "meetingStage"
+      ]
+    }
+  ],
+  "permissions": [
+    "identity",
+    "messageTeamMembers"
+  ],
+  "devicePermissions": [
+    "media"
+  ],
+  "validDomains": [
+    "localhost",
+    "metakeet.ai",
+    "*.metakeet.ai"
+  ],
+  "webApplicationInfo": {
+    "id": "00000000-0000-0000-0000-000000000000",
+    "resource": "api://metakeet.ai/00000000-0000-0000-0000-000000000000"
+  }
+}

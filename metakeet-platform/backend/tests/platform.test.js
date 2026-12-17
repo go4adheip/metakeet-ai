@@ -1,0 +1,202 @@
+import { after, before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { createApp } from "../src/app.js";
+import {
+  buildFreeUnlimitedSubscription,
+  FREE_UNLIMITED_ENTITLEMENTS,
+  withCompanySubscription,
+} from "../src/services/subscription.js";
+import { parseVttToSegments } from "../src/modules/integrations/teamsGraph.service.js";
+import {
+  isGenericMicrosoftTenant,
+  validateWorkspaceMicrosoftAccount,
+} from "../src/modules/integrations/microsoftWorkspaceAuth.js";
+import { parseLlmSummaryJson } from "../src/services/meetingProcessing.service.js";
+
+let server;
+let baseUrl;
+
+before(async () => {
+  const app = createApp();
+  await new Promise((resolve) => {
+    server = app.listen(0, "127.0.0.1", () => {
+      baseUrl = `http://127.0.0.1:${server.address().port}`;
+      resolve();
+    });
+  });
+});
+
+after(async () => {
+  await new Promise((resolve) => server.close(resolve));
+});
+
+describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
+  it("reports PostgreSQL connection status accurately on /api/health", async () => {
+    const res = await fetch(`${baseUrl}/api/health`);
+    const data = await res.json();
+    assert.equal(data.service, "metakeet-platform-backend");
+    assert.ok(res.status === 200 || res.status === 503);
+    assert.equal(typeof data.postgresql.connected, "boolean");
+  });
+
+  it("enforces authentication across all core module endpoints", async () => {
+    const protectedEndpoints = [
+      "/api/voice-to-text/notes",
+      "/api/meetings",
+      "/api/transcripts",
+      "/api/media/recordings",
+      "/api/summaries",
+      "/api/action-items",
+      "/api/email-center/drafts",
+      "/api/company",
+      "/api/company/subscription",
+      "/api/integrations",
+      "/api/teams/status",
+      "/api/teams/meetings",
+    ];
+
+    for (const path of protectedEndpoints) {
+      const res = await fetch(`${baseUrl}${path}`);
+      assert.equal(res.status, 401, `Expected 401 for ${path}`);
+    }
+
+    const syncRes = await fetch(`${baseUrl}/api/teams/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ includeTranscripts: true }),
+    });
+    assert.equal(syncRes.status, 401, "Expected 401 for POST /api/teams/sync");
+
+    const procRes = await fetch(`${baseUrl}/api/meetings/00000000-0000-0000-0000-000000000000/process`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(procRes.status, 401, "Expected 401 for POST /api/meetings/:id/process");
+  });
+
+  it("normalizes LLM JSON summary output including fenced blocks and object items", () => {
+    const raw = [
+      "```json",
+      JSON.stringify({
+        overview: "Reviewed Q4 sprint tasks.",
+        objective: "Align release schedule",
+        keyPoints: [{ text: "Backend API finalized" }, "Frontend QA starts Monday"],
+        decisions: ["Ship v2 on Friday"],
+        agreedActionItems: [
+          { title: "Prepare release notes", assignee: "Priya", dueDate: "2026-12-20" },
+        ],
+      }),
+      "```",
+    ].join("\n");
+
+    const parsed = parseLlmSummaryJson(raw);
+    assert.equal(parsed.overview, "Reviewed Q4 sprint tasks.");
+    assert.deepEqual(parsed.keyPoints, [
+      "Backend API finalized",
+      "Frontend QA starts Monday",
+    ]);
+    assert.equal(parsed.agreedActionItems.length, 1);
+    assert.equal(parsed.agreedActionItems[0].task, "Prepare release notes");
+    assert.equal(parsed.agreedActionItems[0].owner, "Priya");
+    assert.equal(parsed.agreedActionItems[0].deadline, "2026-12-20");
+  });
+
+  it("provides a ₹0 Free Unlimited subscription with all features unlocked", () => {
+    const sub = buildFreeUnlimitedSubscription({ name: "Test Co" });
+    assert.equal(sub.planTier, "free_unlimited");
+    assert.equal(sub.monthlyPriceInr, 0);
+    assert.equal(sub.seatLimit, null);
+    assert.equal(sub.allFeaturesUnlocked, true);
+    for (const key of Object.keys(FREE_UNLIMITED_ENTITLEMENTS)) {
+      assert.equal(sub.entitlements[key], true, `Expected ${key} unlocked`);
+    }
+
+    const enriched = withCompanySubscription({ id: "c1", name: "Test Co" });
+    assert.equal(enriched.planTier, "free_unlimited");
+    assert.equal(enriched.monthlyPriceInr, 0);
+    assert.equal(enriched.subscription.allFeaturesUnlocked, true);
+  });
+
+  it("parses Microsoft Teams WebVTT transcripts into speaker-labeled segments", () => {
+    const sampleVtt = [
+      "WEBVTT",
+      "",
+      "00:00:05.120 --> 00:00:10.450",
+      "<v Priya Sharma>Welcome everyone to the sprint review.</v>",
+      "",
+      "00:01:12.000 --> 00:01:18.200",
+      "<v Rahul Verma>We will ship the Teams sync update by Friday.</v>",
+    ].join("\n");
+
+    const segments = parseVttToSegments(sampleVtt);
+    assert.equal(segments.length, 2);
+    assert.equal(segments[0].time, "00:05");
+    assert.equal(segments[0].speaker, "Priya Sharma");
+    assert.equal(segments[0].text, "Welcome everyone to the sprint review.");
+    assert.equal(segments[1].time, "01:12");
+    assert.equal(segments[1].speaker, "Rahul Verma");
+  });
+
+  it("supports personal emails when allowPersonalAccounts=true and blocks them in strict workspace mode", () => {
+    assert.equal(isGenericMicrosoftTenant("common"), true);
+    assert.equal(isGenericMicrosoftTenant("consumers"), true);
+    assert.equal(
+      isGenericMicrosoftTenant("11111111-2222-3333-4444-555555555555"),
+      false
+    );
+
+    const testingPersonalCheck = validateWorkspaceMicrosoftAccount({
+      accountEmail: "employee@outlook.com",
+      workspaceDomain: "metakeet.com",
+      allowPersonalAccounts: true,
+    });
+    assert.equal(testingPersonalCheck.valid, true);
+    assert.equal(testingPersonalCheck.accountType, "personal");
+
+    const strictPersonalCheck = validateWorkspaceMicrosoftAccount({
+      accountEmail: "employee@outlook.com",
+      workspaceDomain: "metakeet.com",
+      configuredTenantId: "11111111-2222-3333-4444-555555555555",
+      allowPersonalAccounts: false,
+    });
+    assert.equal(strictPersonalCheck.valid, false);
+
+    const externalCheck = validateWorkspaceMicrosoftAccount({
+      accountEmail: "guest@othercompany.com",
+      workspaceDomain: "metakeet.com",
+      configuredTenantId: "11111111-2222-3333-4444-555555555555",
+      allowPersonalAccounts: false,
+    });
+    assert.equal(externalCheck.valid, false);
+
+    const wrongTenantCheck = validateWorkspaceMicrosoftAccount({
+      accountEmail: "priya@metakeet.com",
+      accountTenantId: "99999999-2222-3333-4444-555555555555",
+      workspaceDomain: "metakeet.com",
+      configuredTenantId: "11111111-2222-3333-4444-555555555555",
+      allowPersonalAccounts: false,
+    });
+    assert.equal(wrongTenantCheck.valid, false);
+
+    const validCheck = validateWorkspaceMicrosoftAccount({
+      accountEmail: "Priya@metakeet.com",
+      accountTenantId: "11111111-2222-3333-4444-555555555555",
+      workspaceDomain: "metakeet.com",
+      configuredTenantId: "11111111-2222-3333-4444-555555555555",
+      allowPersonalAccounts: false,
+    });
+    assert.equal(validCheck.valid, true);
+    assert.equal(validCheck.email, "priya@metakeet.com");
+    assert.equal(validCheck.accountType, "workspace");
+  });
+
+  it("validates registration payloads before database writes", async () => {
+    const res = await fetch(`${baseUrl}/api/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "not-an-email" }),
+    });
+    assert.equal(res.status, 400);
+  });
+});

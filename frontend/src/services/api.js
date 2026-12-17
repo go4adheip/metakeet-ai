@@ -165,6 +165,16 @@ class ApiClient {
       body: { provider, explicitApproval },
     });
   }
+
+  getSecurityOverview() {
+    return this.request("/company/security-overview");
+  }
+
+  purgeExpiredRecordings() {
+    return this.request("/intelligence/recordings/purge-expired", {
+      method: "POST",
+    });
+  }
 }
 
 export const apiClient = new ApiClient();

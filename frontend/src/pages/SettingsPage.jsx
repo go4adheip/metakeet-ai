@@ -10,6 +10,7 @@ import {
   Video,
 } from "lucide-react";
 import { useApp } from "../context/appContextStore";
+import { apiClient } from "../services/api";
 import { PRICING_PLANS } from "../data/demoData";
 import { StatusBadge } from "../components/ui/Common";
 import { formatMeetingDate } from "../utils/metrics";
@@ -574,6 +575,25 @@ export function SettingsPage() {
                     {settings.retentionDays} days
                   </span>
                 </label>
+
+                <button
+                  type="button"
+                  className="secondary-button mt-8"
+                  onClick={async () => {
+                    try {
+                      const auth = await apiClient.demoLogin(currentUser.email);
+                      apiClient.setToken(auth.token);
+                      const res = await apiClient.purgeExpiredRecordings();
+                      flashSaved(
+                        `Retention cleanup ran (${res.purgedCount} expired recording(s) removed).`
+                      );
+                    } catch {
+                      flashSaved("Backend offline — retention policy saved locally.");
+                    }
+                  }}
+                >
+                  Run Expired Media Purge Now
+                </button>
               </div>
             </div>
           </div>

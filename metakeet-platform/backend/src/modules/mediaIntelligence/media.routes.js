@@ -1,0 +1,244 @@
+import fs from "node:fs";
+import path from "node:path";
+import { Router } from "express";
+import multer from "multer";
+import { env } from "../../config/env.js";
+import { pool } from "../../db/pool.js";
+import { authenticate, requireRole } from "../../middleware/auth.js";
+import { HttpError } from "../../middleware/errorHandler.js";
+import { writeAuditLog } from "../../services/audit.js";
+import { processMeetingPipeline } from "../../services/meetingProcessing.service.js";
+
+const router = Router();
+router.use(authenticate);
+
+const storage = multer.diskStorage({
+  destination: (req, _file, cb) => {
+    const dir = path.resolve(env.mediaStorageDir, req.companyId);
+    fs.mkdirSync(dir, { recursive: true });
+    cb(null, dir);
+  },
+  filename: (_req, file, cb) => {
+    const safe = file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
+    cb(null, `${Date.now()}-${safe}`);
+  },
+});
+
+const upload = multer({ storage, limits: { fileSize: 150 * 1024 * 1024 } });
+
+router.get("/recordings", async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, meeting_id AS "meetingId", recording_type AS "recordingType",
+              file_name AS "fileName", mime_type AS "mimeType",
+              size_bytes AS "sizeBytes", duration_seconds AS "durationSeconds",
+              processing_status AS "processingStatus", consent_confirmed AS "consentConfirmed",
+              retention_expires_at AS "retentionExpiresAt", created_at AS "createdAt"
+       FROM recordings
+       WHERE company_id = $1
+       ORDER BY created_at DESC`,
+      [req.companyId]
+    );
+    res.json({ recordings: rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/recordings/upload", upload.single("media"), async (req, res, next) => {
+  try {
+    if (!req.file) {
+      throw new HttpError(400, "No media file uploaded under field 'media'.");
+    }
+
+    const consentConfirmed =
+      req.body?.consentConfirmed === "true" || req.body?.consentConfirmed === true;
+    if (!consentConfirmed) {
+      fs.promises.unlink(req.file.path).catch(() => {});
+      throw new HttpError(400, "Participant consent must be confirmed before storing media.");
+    }
+
+    const allowed = ["audio_only", "audio_video", "screen_share"];
+    const recordingType = allowed.includes(req.body?.recordingType)
+      ? req.body.recordingType
+      : "audio_only";
+
+    const compRes = await pool.query(
+      `SELECT retention_days AS "retentionDays" FROM companies WHERE id = $1`,
+      [req.companyId]
+    );
+    const retentionDays = compRes.rows[0]?.retentionDays || 90;
+    const expiresAt = new Date();
+    expiresAt.setDate(expiresAt.getDate() + retentionDays);
+
+    const { rows } = await pool.query(
+      `INSERT INTO recordings (company_id, meeting_id, uploaded_by_user_id, recording_type, file_name, storage_path, mime_type, size_bytes, duration_seconds, consent_confirmed, retention_expires_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       RETURNING id, meeting_id AS "meetingId", recording_type AS "recordingType",
+                 file_name AS "fileName", mime_type AS "mimeType",
+                 size_bytes AS "sizeBytes", duration_seconds AS "durationSeconds",
+                 processing_status AS "processingStatus", consent_confirmed AS "consentConfirmed",
+                 retention_expires_at AS "retentionExpiresAt", created_at AS "createdAt"`,
+      [
+        req.companyId,
+        req.body?.meetingId || null,
+        req.user.id,
+        recordingType,
+        req.file.filename,
+        req.file.path,
+        req.file.mimetype || "audio/webm",
+        req.file.size,
+        Number(req.body?.durationSeconds || 0),
+        true,
+        expiresAt.toISOString(),
+      ]
+    );
+
+    await writeAuditLog({
+      companyId: req.companyId,
+      userId: req.user.id,
+      actorName: req.user.name,
+      actorRole: req.user.role,
+      action: "RECORDING_UPLOADED",
+      target: req.file.filename,
+      detail: `Type: ${recordingType}, Size: ${req.file.size} bytes`,
+      ipAddress: req.ip,
+    });
+
+    let processing = null;
+    if (req.body?.meetingId && req.body?.autoProcess !== "false") {
+      processing = await processMeetingPipeline({
+        companyId: req.companyId,
+        user: req.user,
+        meetingId: req.body.meetingId,
+        recordingId: rows[0].id,
+        language: req.body?.language || "en",
+        ipAddress: req.ip,
+      });
+    }
+
+    res.status(201).json({ recording: rows[0], processing });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/recordings/:id/download", async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, file_name AS "fileName", storage_path AS "storagePath"
+       FROM recordings WHERE id = $1 AND company_id = $2 LIMIT 1`,
+      [req.params.id, req.companyId]
+    );
+    const rec = rows[0];
+    if (!rec) throw new HttpError(404, "Recording not found.");
+    if (!fs.existsSync(rec.storagePath)) {
+      throw new HttpError(404, "Media file missing from managed storage.");
+    }
+
+    await writeAuditLog({
+      companyId: req.companyId,
+      userId: req.user.id,
+      actorName: req.user.name,
+      actorRole: req.user.role,
+      action: "RECORDING_DOWNLOADED",
+      target: rec.fileName,
+      ipAddress: req.ip,
+    });
+
+    res.download(rec.storagePath, rec.fileName);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete(
+  "/recordings/:id",
+  requireRole(["Super Admin", "Company Admin", "Manager"]),
+  async (req, res, next) => {
+    try {
+      const { rows } = await pool.query(
+        `DELETE FROM recordings WHERE id = $1 AND company_id = $2
+         RETURNING id, file_name AS "fileName", storage_path AS "storagePath"`,
+        [req.params.id, req.companyId]
+      );
+      if (!rows[0]) throw new HttpError(404, "Recording not found.");
+      if (rows[0].storagePath) {
+        fs.promises.unlink(rows[0].storagePath).catch(() => {});
+      }
+
+      await writeAuditLog({
+        companyId: req.companyId,
+        userId: req.user.id,
+        actorName: req.user.name,
+        actorRole: req.user.role,
+        action: "RECORDING_DELETED",
+        target: rows[0].fileName,
+        ipAddress: req.ip,
+      });
+
+      res.json({ deleted: true });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  "/recordings/purge-expired",
+  requireRole(["Super Admin", "Company Admin"]),
+  async (req, res, next) => {
+    try {
+      const { rows } = await pool.query(
+        `DELETE FROM recordings
+         WHERE company_id = $1 AND retention_expires_at IS NOT NULL AND retention_expires_at < NOW()
+         RETURNING storage_path AS "storagePath"`,
+        [req.companyId]
+      );
+      for (const r of rows) {
+        if (r.storagePath) fs.promises.unlink(r.storagePath).catch(() => {});
+      }
+      res.json({ purgedCount: rows.length });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post("/screen-ocr", upload.single("frame"), async (req, res, next) => {
+  try {
+    if (!env.ocrApiUrl) {
+      throw new HttpError(
+        412,
+        "OCR_API_URL is not configured in backend/.env. Connect a Tesseract/Vision OCR service to extract text from screen frames."
+      );
+    }
+    if (!req.file) {
+      throw new HttpError(400, "Image frame is required under field 'frame'.");
+    }
+
+    const bytes = await fs.promises.readFile(req.file.path);
+    const form = new FormData();
+    form.append(
+      "frame",
+      new Blob([bytes], { type: req.file.mimetype || "image/png" }),
+      req.file.originalname || "frame.png"
+    );
+
+    const upstream = await fetch(`${env.ocrApiUrl}/extract`, {
+      method: "POST",
+      body: form,
+    });
+    if (!upstream.ok) {
+      throw new HttpError(502, `OCR service error (${upstream.status})`);
+    }
+    const data = await upstream.json();
+    res.json(data);
+  } catch (err) {
+    next(err);
+  } finally {
+    if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+  }
+});
+
+export default router;

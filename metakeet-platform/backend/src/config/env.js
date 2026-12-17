@@ -1,0 +1,48 @@
+import dotenv from "dotenv";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+dotenv.config({ path: path.resolve(__dirname, "../../.env") });
+
+export const env = {
+  host:
+    process.env.HOST ||
+    (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1"),
+  port: Number(process.env.PORT) || 5060,
+  nodeEnv: process.env.NODE_ENV || "development",
+  frontendOrigin: process.env.FRONTEND_ORIGIN || "http://127.0.0.1:5174",
+  databaseUrl: process.env.DATABASE_URL || "",
+  pgHost: process.env.PGHOST || "127.0.0.1",
+  pgPort: Number(process.env.PGPORT) || 5432,
+  pgUser: process.env.PGUSER || "postgres",
+  pgPassword: process.env.PGPASSWORD || "",
+  pgDatabase: process.env.PGDATABASE || "metakeet_platform",
+  jwtSecret: process.env.JWT_SECRET || "dev-only-change-in-production-secret",
+  jwtExpiresIn: process.env.JWT_EXPIRES_IN || "7d",
+  mediaStorageDir:
+    process.env.MEDIA_STORAGE_DIR ||
+    path.resolve(__dirname, "../../storage/media"),
+  sttProvider: process.env.STT_PROVIDER || "faster-whisper",
+  sttApiUrl: process.env.STT_API_URL || "",
+  sttApiKey: process.env.STT_API_KEY || "",
+  llmProvider: process.env.LLM_PROVIDER || "ollama",
+  llmApiUrl: process.env.LLM_API_URL || "",
+  llmApiKey: process.env.LLM_API_KEY || "",
+  llmModel: process.env.LLM_MODEL || "llama3.1:8b",
+  ocrApiUrl: process.env.OCR_API_URL || "",
+  azureTenantId: process.env.AZURE_TENANT_ID || "",
+  azureClientId: process.env.AZURE_CLIENT_ID || "",
+  azureClientSecret: process.env.AZURE_CLIENT_SECRET || "",
+  allowPersonalMsAccounts: process.env.ALLOW_PERSONAL_MS_ACCOUNTS !== "false",
+  microsoftRedirectUri:
+    process.env.MICROSOFT_REDIRECT_URI ||
+    "http://127.0.0.1:5060/api/integrations/microsoft/callback",
+  googleClientId: process.env.GOOGLE_CLIENT_ID || "",
+  googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
+  googleRedirectUri:
+    process.env.GOOGLE_REDIRECT_URI ||
+    "http://127.0.0.1:5060/api/integrations/google/callback",
+};

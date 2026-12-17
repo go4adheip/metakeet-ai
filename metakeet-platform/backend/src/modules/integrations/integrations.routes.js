@@ -1,0 +1,509 @@
+import { Router } from "express";
+import { z } from "zod";
+import { env } from "../../config/env.js";
+import { pool } from "../../db/pool.js";
+import { authenticate, requireRole } from "../../middleware/auth.js";
+import { HttpError } from "../../middleware/errorHandler.js";
+import { writeAuditLog } from "../../services/audit.js";
+import { encryptToken } from "../../services/tokenCrypto.js";
+import {
+  decodeJwtClaims,
+  extractEmailDomain,
+  isGenericMicrosoftTenant,
+  normalizeDomain,
+  validateWorkspaceMicrosoftAccount,
+} from "./microsoftWorkspaceAuth.js";
+
+const router = Router();
+const MS_PROVIDERS = new Set(["int_teams", "int_m365", "int_outlook"]);
+
+function buildAuthorizeCheck(
+  providerKey,
+  config = {},
+  companyId = "",
+  { workspaceDomain = "", companyTenantId = "", userEmail = "" } = {}
+) {
+  if (MS_PROVIDERS.has(providerKey)) {
+    const allowPersonal = env.allowPersonalMsAccounts;
+    const clientId = config.clientId || env.azureClientId;
+    const tenantId = allowPersonal
+      ? config.tenantId || env.azureTenantId || "common"
+      : config.tenantId || companyTenantId || env.azureTenantId;
+    const redirectUri = config.redirectUri || env.microsoftRedirectUri;
+    const normalizedDomain = normalizeDomain(workspaceDomain);
+
+    const missing = [];
+    if (!allowPersonal && (!tenantId || isGenericMicrosoftTenant(tenantId))) {
+      missing.push(
+        "AZURE_TENANT_ID (Dedicated Company M365 Tenant ID — generic 'common'/'consumers' not permitted)"
+      );
+    }
+    if (!clientId) missing.push("AZURE_CLIENT_ID");
+    if (!env.azureClientSecret) missing.push("AZURE_CLIENT_SECRET");
+
+    const scopes =
+      providerKey === "int_outlook"
+        ? "openid profile offline_access User.Read Mail.Send Mail.ReadWrite"
+        : providerKey === "int_teams"
+        ? allowPersonal
+          ? "openid profile offline_access User.Read Calendars.Read"
+          : "openid profile offline_access User.Read Calendars.Read OnlineMeetings.Read OnlineMeetingTranscript.Read.All"
+        : "openid profile offline_access User.Read";
+
+    const state = Buffer.from(JSON.stringify({ providerKey, companyId })).toString(
+      "base64url"
+    );
+
+    let authorizeUrl = null;
+    if (missing.length === 0) {
+      const params = new URLSearchParams({
+        client_id: clientId,
+        response_type: "code",
+        redirect_uri: redirectUri,
+        response_mode: "query",
+        scope: scopes,
+        state,
+        prompt: "select_account",
+      });
+      if (allowPersonal) {
+        if (userEmail) params.set("login_hint", userEmail);
+      } else if (normalizedDomain && normalizedDomain !== "localhost") {
+        params.set("domain_hint", normalizedDomain);
+        if (extractEmailDomain(userEmail) === normalizedDomain) {
+          params.set("login_hint", userEmail);
+        }
+      }
+      authorizeUrl = `https://login.microsoftonline.com/${encodeURIComponent(
+        tenantId
+      )}/oauth2/v2.0/authorize?${params.toString()}`;
+    }
+
+    return {
+      configured: missing.length === 0,
+      missingEnvVars: missing,
+      authorizeUrl,
+      redirectUri,
+      workspaceDomain: normalizedDomain,
+      workspaceEmailOnly: !allowPersonal,
+      allowPersonalAccounts: allowPersonal,
+    };
+  }
+
+  const clientId = config.clientId || env.googleClientId;
+  const redirectUri = config.redirectUri || env.googleRedirectUri;
+  const missing = [];
+  if (!clientId) missing.push("GOOGLE_CLIENT_ID");
+  if (!env.googleClientSecret) missing.push("GOOGLE_CLIENT_SECRET");
+
+  const scopes =
+    providerKey === "int_gmail"
+      ? "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.compose"
+      : "https://www.googleapis.com/auth/calendar.readonly";
+
+  const state = Buffer.from(JSON.stringify({ providerKey, companyId })).toString(
+    "base64url"
+  );
+
+  const authorizeUrl =
+    missing.length === 0
+      ? `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(
+          clientId
+        )}&redirect_uri=${encodeURIComponent(
+          redirectUri
+        )}&response_type=code&access_type=offline&prompt=consent&scope=${encodeURIComponent(
+          scopes
+        )}&state=${encodeURIComponent(state)}`
+      : null;
+
+  return {
+    configured: missing.length === 0,
+    missingEnvVars: missing,
+    authorizeUrl,
+    redirectUri,
+  };
+}
+
+router.get("/", authenticate, async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT provider_key AS id, name, category, status, config_json AS config, updated_at AS "updatedAt"
+       FROM integrations WHERE company_id = $1 ORDER BY name ASC`,
+      [req.companyId]
+    );
+    res.json({
+      integrations: rows,
+      aiServices: {
+        sttConfigured: Boolean(env.sttApiUrl),
+        llmConfigured: Boolean(env.llmApiUrl),
+        ocrConfigured: Boolean(env.ocrApiUrl),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put(
+  "/:providerKey",
+  authenticate,
+  requireRole(["Super Admin", "Company Admin"]),
+  async (req, res, next) => {
+    try {
+      const config = z
+        .object({
+          clientId: z.string().max(200).optional(),
+          tenantId: z.string().max(200).optional(),
+          redirectUri: z.string().max(300).optional(),
+        })
+        .parse(req.body);
+
+      const { rows } = await pool.query(
+        `UPDATE integrations
+         SET config_json = $3, status = 'Configuration Saved (OAuth Pending)', updated_at = NOW()
+         WHERE company_id = $1 AND provider_key = $2
+         RETURNING provider_key AS id, name, category, status, config_json AS config`,
+        [req.companyId, req.params.providerKey, JSON.stringify(config)]
+      );
+      if (!rows[0]) throw new HttpError(404, "Integration provider not found.");
+
+      await writeAuditLog({
+        companyId: req.companyId,
+        userId: req.user.id,
+        actorName: req.user.name,
+        actorRole: req.user.role,
+        action: "INTEGRATION_CONFIGURED",
+        target: rows[0].name,
+        ipAddress: req.ip,
+      });
+
+      res.json({ integration: rows[0] });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get("/oauth/:providerKey/authorize-url", authenticate, async (req, res, next) => {
+  try {
+    const [intRes, compRes] = await Promise.all([
+      pool.query(
+        `SELECT provider_key AS id, config_json AS config
+         FROM integrations WHERE company_id = $1 AND provider_key = $2 LIMIT 1`,
+        [req.companyId, req.params.providerKey]
+      ),
+      pool.query(
+        `SELECT domain, microsoft_tenant_id AS "microsoftTenantId" FROM companies WHERE id = $1 LIMIT 1`,
+        [req.companyId]
+      ),
+    ]);
+    if (!intRes.rows[0]) throw new HttpError(404, "Integration provider not found.");
+
+    const comp = compRes.rows[0] || {};
+    res.json(
+      buildAuthorizeCheck(req.params.providerKey, intRes.rows[0].config || {}, req.companyId, {
+        workspaceDomain: comp.domain || "",
+        companyTenantId: comp.microsoftTenantId || "",
+        userEmail: req.user?.email || "",
+      })
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/microsoft/callback", async (req, res, next) => {
+  const targetOrigin = String(env.frontendOrigin || "http://localhost:5174")
+    .split(",")[0]
+    .trim();
+
+  try {
+    const { code, state, error, error_description: errorDesc } = req.query;
+    if (error) {
+      return res.redirect(
+        `${targetOrigin}/?oauthError=${encodeURIComponent(errorDesc || String(error))}`
+      );
+    }
+    if (!code || !state) throw new HttpError(400, "Missing code or state.");
+
+    const parsed = JSON.parse(Buffer.from(String(state), "base64url").toString("utf8"));
+    const [intRes, compRes] = await Promise.all([
+      pool.query(
+        `SELECT config_json AS config FROM integrations WHERE company_id = $1 AND provider_key = $2`,
+        [parsed.companyId, parsed.providerKey]
+      ),
+      pool.query(
+        `SELECT domain, microsoft_tenant_id AS "microsoftTenantId" FROM companies WHERE id = $1 LIMIT 1`,
+        [parsed.companyId]
+      ),
+    ]);
+    const cfg = intRes.rows[0]?.config || {};
+    const comp = compRes.rows[0] || {};
+    const allowPersonal = env.allowPersonalMsAccounts;
+    const tenantId = allowPersonal
+      ? cfg.tenantId || env.azureTenantId || "common"
+      : cfg.tenantId || comp.microsoftTenantId || env.azureTenantId;
+
+    if (!allowPersonal && (!tenantId || isGenericMicrosoftTenant(tenantId))) {
+      return res.redirect(
+        `${targetOrigin}/?oauthError=${encodeURIComponent(
+          "A dedicated company Microsoft Entra Tenant ID is required. Personal Microsoft tenants are not allowed."
+        )}&provider=${encodeURIComponent(parsed.providerKey)}`
+      );
+    }
+
+    const tokenRes = await fetch(
+      `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          client_id: cfg.clientId || env.azureClientId,
+          client_secret: env.azureClientSecret,
+          code: String(code),
+          redirect_uri: cfg.redirectUri || env.microsoftRedirectUri,
+          grant_type: "authorization_code",
+        }),
+      }
+    );
+    const tokens = await tokenRes.json();
+    if (!tokenRes.ok || !tokens.access_token) {
+      throw new HttpError(400, tokens.error_description || "Microsoft token exchange failed.");
+    }
+
+    const claims = decodeJwtClaims(tokens.id_token);
+    let profile = {};
+    try {
+      const meRes = await fetch(
+        "https://graph.microsoft.com/v1.0/me?$select=id,displayName,mail,userPrincipalName",
+        { headers: { Authorization: `Bearer ${tokens.access_token}` } }
+      );
+      if (meRes.ok) {
+        profile = await meRes.json();
+      }
+    } catch {
+      // Fallback to id_token claims if /me call fails
+    }
+
+    const accountEmail =
+      profile.mail ||
+      profile.userPrincipalName ||
+      claims.preferred_username ||
+      claims.email ||
+      claims.upn ||
+      "";
+
+    const validation = validateWorkspaceMicrosoftAccount({
+      accountEmail,
+      accountTenantId: claims.tid || "",
+      workspaceDomain: comp.domain || "",
+      configuredTenantId: tenantId,
+      allowPersonalAccounts: allowPersonal,
+    });
+
+    if (!validation.valid) {
+      await writeAuditLog({
+        companyId: parsed.companyId,
+        actorName: accountEmail || "Microsoft OAuth",
+        actorRole: "OAuth",
+        action: "MICROSOFT_OAUTH_REJECTED",
+        target: parsed.providerKey,
+        detail: validation.reason,
+        ipAddress: req.ip,
+      });
+
+      return res.redirect(
+        `${targetOrigin}/?oauthError=${encodeURIComponent(
+          validation.reason
+        )}&provider=${encodeURIComponent(parsed.providerKey)}`
+      );
+    }
+
+    const storedTokens = {
+      ...tokens,
+      expires_at: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
+      connected_email: validation.email,
+      connected_name: profile.displayName || claims.name || "",
+      tenant_id: claims.tid || tenantId,
+    };
+
+    const nextConfig = {
+      ...cfg,
+      connectedAccountEmail: validation.email,
+    };
+
+    await pool.query(
+      `UPDATE integrations
+       SET status = 'Connected', token_encrypted = $3, config_json = $4, updated_at = NOW()
+       WHERE company_id = $1 AND provider_key = $2`,
+      [
+        parsed.companyId,
+        parsed.providerKey,
+        encryptToken(storedTokens),
+        JSON.stringify(nextConfig),
+      ]
+    );
+
+    await writeAuditLog({
+      companyId: parsed.companyId,
+      actorName: validation.email,
+      actorRole: "OAuth",
+      action: "MICROSOFT_OAUTH_CONNECTED",
+      target: parsed.providerKey,
+      detail: `Verified workspace account ${validation.email}`,
+      ipAddress: req.ip,
+    });
+
+    res.redirect(
+      `${targetOrigin}/?oauthConnected=${encodeURIComponent(
+        parsed.providerKey
+      )}&email=${encodeURIComponent(validation.email)}`
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/google/callback", async (req, res, next) => {
+  try {
+    const { code, state, error } = req.query;
+    if (error) throw new HttpError(400, String(error));
+    if (!code || !state) throw new HttpError(400, "Missing code or state.");
+
+    const parsed = JSON.parse(Buffer.from(String(state), "base64url").toString("utf8"));
+    const intRes = await pool.query(
+      `SELECT config_json AS config FROM integrations WHERE company_id = $1 AND provider_key = $2`,
+      [parsed.companyId, parsed.providerKey]
+    );
+    const cfg = intRes.rows[0]?.config || {};
+
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: cfg.clientId || env.googleClientId,
+        client_secret: env.googleClientSecret,
+        code: String(code),
+        redirect_uri: cfg.redirectUri || env.googleRedirectUri,
+        grant_type: "authorization_code",
+      }),
+    });
+    const tokens = await tokenRes.json();
+    if (!tokenRes.ok || !tokens.access_token) {
+      throw new HttpError(400, tokens.error_description || "Google token exchange failed.");
+    }
+
+    const storedTokens = {
+      ...tokens,
+      expires_at: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
+    };
+
+    await pool.query(
+      `UPDATE integrations SET status = 'Connected', token_encrypted = $3, updated_at = NOW()
+       WHERE company_id = $1 AND provider_key = $2`,
+      [parsed.companyId, parsed.providerKey, encryptToken(storedTokens)]
+    );
+
+    const targetOrigin = String(env.frontendOrigin || "http://localhost:5174")
+      .split(",")[0]
+      .trim();
+    res.redirect(
+      `${targetOrigin}/?oauthConnected=${encodeURIComponent(parsed.providerKey)}`
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/teams/manifest", authenticate, async (req, res, next) => {
+  try {
+    const [intRes, compRes] = await Promise.all([
+      pool.query(
+        `SELECT config_json AS config FROM integrations WHERE company_id = $1 AND provider_key = 'int_teams' LIMIT 1`,
+        [req.companyId]
+      ),
+      pool.query(
+        `SELECT name, domain, microsoft_tenant_id AS "microsoftTenantId" FROM companies WHERE id = $1 LIMIT 1`,
+        [req.companyId]
+      ),
+    ]);
+
+    const cfg = intRes.rows[0]?.config || {};
+    const comp = compRes.rows[0] || {};
+    const clientId = cfg.clientId || env.azureClientId || "YOUR-AZURE-ENTRA-CLIENT-ID";
+    const appOrigin = String(req.query.origin || env.frontendOrigin || "https://localhost:5174").replace(/\/$/, "");
+    let domainHost = "localhost";
+    try {
+      domainHost = new URL(appOrigin).hostname;
+    } catch {
+      domainHost = comp.domain || "localhost";
+    }
+
+    const manifest = {
+      $schema: "https://developer.microsoft.com/en-us/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
+      manifestVersion: "1.17",
+      version: "2.0.0",
+      id: "c394b1e0-88a1-4e72-9d01-202600000002",
+      developer: {
+        name: comp.name || "METAKEET AI",
+        websiteUrl: appOrigin,
+        privacyUrl: `${appOrigin}/privacy`,
+        termsOfUseUrl: `${appOrigin}/terms`,
+      },
+      icons: { color: "color.png", outline: "outline.png" },
+      name: {
+        short: "METAKEET AI",
+        full: "METAKEET AI — Enterprise Meeting Intelligence",
+      },
+      description: {
+        short: "Microsoft 365 tenant-authorized meeting intelligence & action tracking.",
+        full: "Captures permitted Microsoft Teams meeting transcripts, tracks commitments in PostgreSQL, and prepares human-approved follow-up emails.",
+      },
+      accentColor: "#2563EB",
+      configurableTabs: [
+        {
+          configurationUrl: `${appOrigin}/?teamsSidePanel=1`,
+          canUpdateConfiguration: true,
+          scopes: ["groupchat", "team"],
+          context: ["meetingSidePanel", "meetingChatTab", "meetingStage"],
+        },
+      ],
+      permissions: ["identity", "messageTeamMembers"],
+      devicePermissions: ["media"],
+      validDomains: [domainHost],
+      webApplicationInfo: {
+        id: clientId,
+        resource: `api://${domainHost}/${clientId}`,
+      },
+    };
+
+    res.json({ manifest });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(
+  "/:providerKey/disconnect",
+  authenticate,
+  requireRole(["Super Admin", "Company Admin"]),
+  async (req, res, next) => {
+    try {
+      const { rows } = await pool.query(
+        `UPDATE integrations
+         SET status = 'Not Connected',
+             token_encrypted = NULL,
+             config_json = COALESCE(config_json, '{}'::jsonb) - 'connectedAccountEmail',
+             updated_at = NOW()
+         WHERE company_id = $1 AND provider_key = $2
+         RETURNING provider_key AS id, name, category, status`,
+        [req.companyId, req.params.providerKey]
+      );
+      if (!rows[0]) throw new HttpError(404, "Integration not found.");
+      res.json({ integration: rows[0] });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+export default router;
