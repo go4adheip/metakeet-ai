@@ -26,4 +26,15 @@ export const env = {
   llmApiUrl: process.env.LLM_API_URL || "http://localhost:11434/v1",
   llmApiKey: process.env.LLM_API_KEY || "",
   llmModel: process.env.LLM_MODEL || "llama3.1:8b",
+  azureTenantId: process.env.AZURE_TENANT_ID || "common",
+  azureClientId: process.env.AZURE_CLIENT_ID || "",
+  azureClientSecret: process.env.AZURE_CLIENT_SECRET || "",
+  microsoftRedirectUri:
+    process.env.MICROSOFT_REDIRECT_URI ||
+    "http://localhost:5000/api/integrations/microsoft/callback",
+  googleClientId: process.env.GOOGLE_CLIENT_ID || "",
+  googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
+  googleRedirectUri:
+    process.env.GOOGLE_REDIRECT_URI ||
+    "http://localhost:5000/api/integrations/google/callback",
 };

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { authenticate, requireRole } from "../middleware/auth.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import { repository } from "../services/repository.js";
+import { sendEmailViaProvider } from "../modules/integrations/mailDelivery.service.js";
 
 const router = Router();
 router.use(authenticate);
@@ -47,21 +48,53 @@ router.post("/emails", async (req, res, next) => {
 router.post("/emails/:id/send", async (req, res, next) => {
   try {
     const { provider } = sendEmailSchema.parse(req.body);
-    const integrations = await repository.listIntegrations(req.companyId);
-    const providerKey = provider === "Gmail" ? "int_gmail" : "int_outlook";
-    const integ = integrations.find((i) => i.id === providerKey);
+    const draft = await repository.getEmailDraftById(req.companyId, req.params.id);
+    if (!draft) {
+      throw new HttpError(404, "Email draft not found");
+    }
 
-    if (!integ || integ.status !== "Connected") {
+    const providerKey = provider === "Gmail" ? "int_gmail" : "int_outlook";
+    const integ = await repository.getIntegrationWithToken(
+      req.companyId,
+      providerKey
+    );
+
+    if (!integ || integ.status !== "Connected" || !integ.tokenEncrypted) {
       throw new HttpError(
         412,
         `${provider} OAuth integration is not connected. Complete authentication in Integrations first.`
       );
     }
 
-    res.json({
-      queued: true,
+    await sendEmailViaProvider({
       provider,
-      message: `Email approved for delivery via ${provider}.`,
+      encryptedToken: integ.tokenEncrypted,
+      recipients: draft.recipients,
+      subject: draft.subject,
+      body: draft.body,
+    });
+
+    const updated = await repository.markEmailSent(
+      req.companyId,
+      draft.id,
+      provider,
+      req.user.id
+    );
+
+    await repository.createAuditLog(req.companyId, {
+      userId: req.user.id,
+      actorName: req.user.name,
+      actorRole: req.user.role,
+      action: "EMAIL_SENT",
+      target: draft.subject,
+      detail: `Delivered via ${provider} to ${draft.recipients.length} recipient(s)`,
+      ipAddress: req.ip,
+    });
+
+    res.json({
+      delivered: true,
+      provider,
+      emailDraft: updated,
     });
   } catch (err) {
     next(err);

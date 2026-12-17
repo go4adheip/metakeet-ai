@@ -1,7 +1,9 @@
 import { useState } from "react";
 import {
+  AlertCircle,
   Blocks,
   Calendar,
+  ExternalLink,
   Mail,
   Settings2,
   ShieldCheck,
@@ -9,14 +11,16 @@ import {
   X,
 } from "lucide-react";
 import { useApp } from "../context/appContextStore";
+import { apiClient } from "../services/api";
 import { StatusBadge } from "../components/ui/Common";
 
 export function IntegrationsPage() {
-  const { integrations, saveIntegrationConfig } = useApp();
+  const { integrations, saveIntegrationConfig, currentUser } = useApp();
   const [configuring, setConfiguring] = useState(null);
   const [clientId, setClientId] = useState("");
   const [tenantId, setTenantId] = useState("");
-  const [redirectUri, setRedirectUri] = useState("http://localhost:5000/api/auth/callback");
+  const [redirectUri, setRedirectUri] = useState("http://localhost:5000/api/integrations/microsoft/callback");
+  const [oauthFeedback, setOauthFeedback] = useState(null);
 
   const getIcon = (id) => {
     if (id === "int_teams") return Video;
@@ -33,22 +37,50 @@ export function IntegrationsPage() {
 
   const openConfig = (item) => {
     setConfiguring(item);
+    setOauthFeedback(null);
     setClientId(item.config?.clientId || "");
     setTenantId(item.config?.tenantId || "");
-    setRedirectUri(
-      item.config?.redirectUri || "http://localhost:5000/api/auth/callback"
-    );
+    const defaultRedirect =
+      item.id === "int_gmail" || item.id === "int_gcal"
+        ? "http://localhost:5000/api/integrations/google/callback"
+        : "http://localhost:5000/api/integrations/microsoft/callback";
+    setRedirectUri(item.config?.redirectUri || defaultRedirect);
   };
 
-  const handleSave = (e) => {
+  const handleSave = async (e) => {
     e.preventDefault();
     if (!configuring) return;
-    saveIntegrationConfig(configuring.id, {
+    const configPayload = {
       clientId: clientId.trim(),
       tenantId: tenantId.trim(),
       redirectUri: redirectUri.trim(),
-    });
+    };
+    saveIntegrationConfig(configuring.id, configPayload);
+    try {
+      const auth = await apiClient.demoLogin(currentUser.email);
+      apiClient.setToken(auth.token);
+      await apiClient.saveIntegrationConfig(configuring.id, configPayload);
+    } catch {
+      // Kept in local workspace state when backend is offline
+    }
     setConfiguring(null);
+  };
+
+  const checkOAuthConnect = async (item) => {
+    try {
+      const auth = await apiClient.demoLogin(currentUser.email);
+      apiClient.setToken(auth.token);
+      const readiness = await apiClient.getOAuthAuthorizeUrl(item.id);
+      setOauthFeedback({ itemName: item.name, ...readiness });
+    } catch {
+      setOauthFeedback({
+        itemName: item.name,
+        configured: false,
+        missingEnvVars: [
+          "Backend API offline — start backend and configure server OAuth env vars",
+        ],
+      });
+    }
   };
 
   return (
@@ -69,10 +101,39 @@ export function IntegrationsPage() {
         <ShieldCheck size={16} />
         <span>
           <strong>Honest Connection State:</strong> Client secrets and refresh
-          tokens are never stored in browser state. Backend OAuth routes in
-          Phase 3 & Phase 7 handle secure server-side token exchange.
+          tokens are never stored in browser state. Server-side OAuth routes
+          handle AES-256-GCM encrypted token storage.
         </span>
       </div>
+
+      {oauthFeedback && (
+        <div className="vtt-module-card mb-20">
+          <div className="vtt-module-header">
+            <div>
+              <h3>OAuth Connection Check: {oauthFeedback.itemName}</h3>
+              <p>
+                {oauthFeedback.configured
+                  ? "Server OAuth credentials are configured and ready for consent redirect."
+                  : `Missing server credentials in backend/.env: ${(
+                      oauthFeedback.missingEnvVars || []
+                    ).join(", ")}`}
+              </p>
+            </div>
+            {oauthFeedback.configured && oauthFeedback.authorizeUrl ? (
+              <a
+                href={oauthFeedback.authorizeUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="primary-button"
+              >
+                <ExternalLink size={14} /> Launch OAuth Consent
+              </a>
+            ) : (
+              <StatusBadge label="Credentials Required" variant="warning" />
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="integrations-grid">
         {integrations.map((item) => {
@@ -104,14 +165,22 @@ export function IntegrationsPage() {
 
               <p className="integration-note">{item.adminApproval}</p>
 
-              <div className="integration-footer">
+              <div className="integration-footer header-actions">
                 <button
                   type="button"
                   className="secondary-button full-width"
                   onClick={() => openConfig(item)}
                 >
                   <Settings2 size={15} />
-                  Configure & View Requirements
+                  Configure
+                </button>
+                <button
+                  type="button"
+                  className="primary-button full-width"
+                  onClick={() => checkOAuthConnect(item)}
+                >
+                  <AlertCircle size={15} />
+                  Connect OAuth
                 </button>
               </div>
             </div>

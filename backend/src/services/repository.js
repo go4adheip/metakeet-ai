@@ -619,6 +619,105 @@ export const repository = {
     return item;
   },
 
+  async getIntegrationWithToken(companyId, providerKey) {
+    const storage = await getStorageMode();
+    if (storage.mode === "postgresql") {
+      const { rows } = await pool.query(
+        `SELECT provider_key AS id, name, status, token_encrypted AS "tokenEncrypted"
+         FROM integrations WHERE company_id = $1 AND provider_key = $2 LIMIT 1`,
+        [companyId, providerKey]
+      );
+      return rows[0] || null;
+    }
+    return (
+      memoryStore.integrations.find(
+        (i) => i.companyId === companyId && i.id === providerKey
+      ) || null
+    );
+  },
+
+  async markIntegrationConnected(companyId, providerKey, encryptedToken) {
+    const storage = await getStorageMode();
+    if (storage.mode === "postgresql") {
+      const { rows } = await pool.query(
+        `UPDATE integrations
+         SET status = 'Connected', token_encrypted = $3, updated_at = NOW()
+         WHERE company_id = $1 AND provider_key = $2
+         RETURNING provider_key AS id, name, category, status`,
+        [companyId, providerKey, encryptedToken]
+      );
+      return rows[0] || null;
+    }
+    const item = memoryStore.integrations.find(
+      (i) => i.companyId === companyId && i.id === providerKey
+    );
+    if (!item) return null;
+    item.status = "Connected";
+    item.tokenEncrypted = encryptedToken;
+    return item;
+  },
+
+  async disconnectIntegration(companyId, providerKey) {
+    const storage = await getStorageMode();
+    if (storage.mode === "postgresql") {
+      const { rows } = await pool.query(
+        `UPDATE integrations
+         SET status = 'Not Connected', token_encrypted = NULL, updated_at = NOW()
+         WHERE company_id = $1 AND provider_key = $2
+         RETURNING provider_key AS id, name, category, status`,
+        [companyId, providerKey]
+      );
+      return rows[0] || null;
+    }
+    const item = memoryStore.integrations.find(
+      (i) => i.companyId === companyId && i.id === providerKey
+    );
+    if (!item) return null;
+    item.status = "Not Connected";
+    delete item.tokenEncrypted;
+    return item;
+  },
+
+  async getEmailDraftById(companyId, draftId) {
+    const storage = await getStorageMode();
+    if (storage.mode === "postgresql") {
+      const { rows } = await pool.query(
+        `SELECT id, company_id AS "companyId", meeting_id AS "meetingId", meeting_title AS "meetingTitle",
+                subject, body, recipients_json AS recipients, status, provider
+         FROM email_drafts WHERE id = $1 AND company_id = $2 LIMIT 1`,
+        [draftId, companyId]
+      );
+      return rows[0] || null;
+    }
+    return (
+      memoryStore.emailDrafts.find(
+        (d) => d.id === draftId && d.companyId === companyId
+      ) || null
+    );
+  },
+
+  async markEmailSent(companyId, draftId, provider, approvedByUserId) {
+    const storage = await getStorageMode();
+    if (storage.mode === "postgresql") {
+      const { rows } = await pool.query(
+        `UPDATE email_drafts
+         SET status = $3, provider = $4, approved_by_user_id = $5, sent_at = NOW(), updated_at = NOW()
+         WHERE id = $1 AND company_id = $2
+         RETURNING id, status, provider, sent_at AS "sentAt"`,
+        [draftId, companyId, `Sent via ${provider}`, provider, approvedByUserId]
+      );
+      return rows[0] || null;
+    }
+    const draft = memoryStore.emailDrafts.find(
+      (d) => d.id === draftId && d.companyId === companyId
+    );
+    if (!draft) return null;
+    draft.status = `Sent via ${provider}`;
+    draft.provider = provider;
+    draft.sentAt = new Date().toISOString();
+    return draft;
+  },
+
   async listAuditLogs(companyId) {
     const storage = await getStorageMode();
     if (storage.mode === "postgresql") {

@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useApp } from "../context/appContextStore";
+import { apiClient } from "../services/api";
 import { EmptyState, StatusBadge } from "../components/ui/Common";
 import { AIWritingAssistant } from "../modules/aiWriting/AIWritingAssistant";
 import { formatMeetingDate } from "../utils/metrics";
@@ -102,20 +103,31 @@ export function EmailCenterPage() {
     setConfirmSendProvider(provider);
   };
 
-  const confirmAndVerifySend = () => {
-    const isAuthed =
-      confirmSendProvider === "Gmail" ? gmailConnected : outlookConnected;
-    if (!isAuthed) {
-      setSendFeedback(
-        `${confirmSendProvider} OAuth is not connected yet. Connect ${confirmSendProvider} under Integrations before sending external emails.`
-      );
-      return;
+  const confirmAndVerifySend = async () => {
+    try {
+      const auth = await apiClient.demoLogin("aarav.sharma@vervecloud.in");
+      apiClient.setToken(auth.token);
+      const res = await apiClient.sendEmailDraft(activeDraft.id, {
+        provider: confirmSendProvider,
+        explicitApproval: true,
+      });
+      if (res.delivered) {
+        updateEmailDraft(activeDraft.id, {
+          status: `Sent via ${confirmSendProvider}`,
+          provider: confirmSendProvider,
+        });
+        setConfirmSendProvider(null);
+      }
+    } catch (err) {
+      const isAuthed =
+        confirmSendProvider === "Gmail" ? gmailConnected : outlookConnected;
+      if (!isAuthed) {
+        setSendFeedback(
+          err?.message ||
+            `${confirmSendProvider} OAuth is not connected yet. Connect ${confirmSendProvider} under Integrations before sending external emails.`
+        );
+      }
     }
-    updateEmailDraft(activeDraft.id, {
-      status: `Sent via ${confirmSendProvider}`,
-      provider: confirmSendProvider,
-    });
-    setConfirmSendProvider(null);
   };
 
   return (

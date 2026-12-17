@@ -145,6 +145,26 @@ class ApiClient {
       `/meeting-memory/search?q=${encodeURIComponent(query || "")}`
     );
   }
+
+  saveIntegrationConfig(providerKey, config) {
+    return this.request(`/integrations/${encodeURIComponent(providerKey)}`, {
+      method: "PUT",
+      body: config,
+    });
+  }
+
+  getOAuthAuthorizeUrl(providerKey) {
+    return this.request(
+      `/integrations/oauth/${encodeURIComponent(providerKey)}/authorize-url`
+    );
+  }
+
+  sendEmailDraft(draftId, { provider, explicitApproval }) {
+    return this.request(`/emails/${encodeURIComponent(draftId)}/send`, {
+      method: "POST",
+      body: { provider, explicitApproval },
+    });
+  }
 }
 
 export const apiClient = new ApiClient();

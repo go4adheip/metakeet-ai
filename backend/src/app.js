@@ -14,6 +14,7 @@ import meetingIntelligenceRoutes from "./modules/meetingIntelligence/intelligenc
 import aiWritingRoutes from "./modules/aiWriting/aiWriting.routes.js";
 import meetingMemoryRoutes from "./modules/meetingMemory/meetingMemory.routes.js";
 import commitmentTrackingRoutes from "./modules/commitmentTracking/commitmentTracking.routes.js";
+import integrationsOAuthRoutes from "./modules/integrations/integrationsOAuth.routes.js";
 
 export function createApp() {
   const app = express();
@@ -56,6 +57,7 @@ export function createApp() {
   app.use("/api/ai-writing", aiWritingRoutes);
   app.use("/api/meeting-memory", meetingMemoryRoutes);
   app.use("/api/commitments", commitmentTrackingRoutes);
+  app.use("/api/integrations", integrationsOAuthRoutes);
 
   app.use((req, res) => {
     res.status(404).json({
