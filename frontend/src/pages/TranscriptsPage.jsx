@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../context/appContextStore";
 import { EmptyState, StatusBadge } from "../components/ui/Common";
+import { VoiceToTextPanel } from "../modules/voiceToText/VoiceToTextPanel";
 import { formatMeetingDate } from "../utils/metrics";
 
 export function TranscriptsPage() {
@@ -114,6 +115,8 @@ export function TranscriptsPage() {
           </button>
         </div>
       </div>
+
+      <VoiceToTextPanel />
 
       {meetingsWithTranscripts.length === 0 ? (
         <div className="content-card">

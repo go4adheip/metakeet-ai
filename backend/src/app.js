@@ -9,6 +9,11 @@ import companyRoutes from "./routes/company.routes.js";
 import meetingsRoutes from "./routes/meetings.routes.js";
 import actionItemsRoutes from "./routes/actionItems.routes.js";
 import emailsAndIntegrationsRoutes from "./routes/emailsAndIntegrations.routes.js";
+import voiceToTextRoutes from "./modules/voiceToText/voiceToText.routes.js";
+import meetingIntelligenceRoutes from "./modules/meetingIntelligence/intelligence.routes.js";
+import aiWritingRoutes from "./modules/aiWriting/aiWriting.routes.js";
+import meetingMemoryRoutes from "./modules/meetingMemory/meetingMemory.routes.js";
+import commitmentTrackingRoutes from "./modules/commitmentTracking/commitmentTracking.routes.js";
 
 export function createApp() {
   const app = express();
@@ -46,6 +51,11 @@ export function createApp() {
   app.use("/api/meetings", meetingsRoutes);
   app.use("/api/action-items", actionItemsRoutes);
   app.use("/api", emailsAndIntegrationsRoutes);
+  app.use("/api/voice-to-text", voiceToTextRoutes);
+  app.use("/api/intelligence", meetingIntelligenceRoutes);
+  app.use("/api/ai-writing", aiWritingRoutes);
+  app.use("/api/meeting-memory", meetingMemoryRoutes);
+  app.use("/api/commitments", commitmentTrackingRoutes);
 
   app.use((req, res) => {
     res.status(404).json({

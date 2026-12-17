@@ -60,6 +60,43 @@ class ApiClient {
   deleteActionItem(id) {
     return this.request(`/action-items/${id}`, { method: "DELETE" });
   }
+
+  getVoiceToTextStatus() {
+    return this.request("/voice-to-text/status");
+  }
+
+  transcribeVoicePayload(payload) {
+    return this.request("/voice-to-text/transcribe", {
+      method: "POST",
+      body: payload,
+    });
+  }
+
+  analyzeIntelligence(payload) {
+    return this.request("/intelligence/analyze", {
+      method: "POST",
+      body: payload,
+    });
+  }
+
+  composeWriting(payload) {
+    return this.request("/ai-writing/compose", {
+      method: "POST",
+      body: payload,
+    });
+  }
+
+  compareMeetingMemory(currentId, baselineId) {
+    return this.request(
+      `/meeting-memory/compare?currentId=${encodeURIComponent(
+        currentId
+      )}&baselineId=${encodeURIComponent(baselineId)}`
+    );
+  }
+
+  getCommitmentSummary() {
+    return this.request("/commitments/summary");
+  }
 }
 
 export const apiClient = new ApiClient();
