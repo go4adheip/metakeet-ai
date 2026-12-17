@@ -70,6 +70,15 @@ describe("METAKEET AI Independent Modular APIs", () => {
     const uploadData = await uploadRes.json();
     assert.equal(uploadData.recording.recordingType, "audio_only");
 
+    // Verify download endpoint streams stored bytes
+    const dlRes = await fetch(
+      `${baseUrl}/api/intelligence/recordings/${uploadData.recording.id}/download`,
+      { headers: { Authorization: `Bearer ${adminToken}` } }
+    );
+    assert.equal(dlRes.status, 200);
+    const dlText = await dlRes.text();
+    assert.equal(dlText, "fake-webm-bytes");
+
     // Clean up test upload
     const delRes = await fetch(
       `${baseUrl}/api/intelligence/recordings/${uploadData.recording.id}`,
@@ -79,6 +88,24 @@ describe("METAKEET AI Independent Modular APIs", () => {
       }
     );
     assert.equal(delRes.status, 200);
+
+    // Screen-share OCR requires consent and provides labeled fallback
+    const ocrRes = await fetch(`${baseUrl}/api/intelligence/screen-frame`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        timestampLabel: "10:03 AM",
+        consentGiven: true,
+        demoMode: true,
+      }),
+    });
+    assert.equal(ocrRes.status, 200);
+    const ocrData = await ocrRes.json();
+    assert.equal(ocrData.isSimulatedFallback, true);
+    assert.ok(ocrData.observations.length >= 1);
 
     const analyzeRes = await fetch(`${baseUrl}/api/intelligence/analyze`, {
       method: "POST",

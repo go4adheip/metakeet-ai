@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../context/appContextStore";
 import { StatusBadge } from "../components/ui/Common";
+import { MeetingMediaManager } from "../modules/meetingIntelligence/MeetingMediaManager";
 import { formatMeetingDate } from "../utils/metrics";
 
 export function LiveMeetingsPage() {
@@ -665,6 +666,8 @@ export function LiveMeetingsPage() {
           </div>
         </div>
       )}
+
+      <MeetingMediaManager consentConfirmed={consentConfirmed} />
     </div>
   );
 }

@@ -632,6 +632,130 @@ export const repository = {
     return memoryStore.auditLogs.filter((l) => l.companyId === companyId);
   },
 
+  async listRecordings(companyId) {
+    const storage = await getStorageMode();
+    if (storage.mode === "postgresql") {
+      const { rows } = await pool.query(
+        `SELECT id, company_id AS "companyId", meeting_id AS "meetingId",
+                recording_type AS "recordingType", audio_file_location AS "audioFileLocation",
+                video_file_location AS "videoFileLocation", duration_seconds AS "durationSeconds",
+                processing_status AS "processingStatus", retention_expires_at AS "retentionExpiresAt",
+                created_at AS "createdAt"
+         FROM recordings WHERE company_id = $1 ORDER BY created_at DESC`,
+        [companyId]
+      );
+      return rows;
+    }
+    return memoryStore.recordings.filter((r) => r.companyId === companyId);
+  },
+
+  async getRecordingById(companyId, recordingId) {
+    const storage = await getStorageMode();
+    if (storage.mode === "postgresql") {
+      const { rows } = await pool.query(
+        `SELECT id, company_id AS "companyId", meeting_id AS "meetingId",
+                recording_type AS "recordingType", audio_file_location AS "audioFileLocation",
+                video_file_location AS "videoFileLocation", duration_seconds AS "durationSeconds",
+                processing_status AS "processingStatus", retention_expires_at AS "retentionExpiresAt",
+                created_at AS "createdAt"
+         FROM recordings WHERE id = $1 AND company_id = $2 LIMIT 1`,
+        [recordingId, companyId]
+      );
+      return rows[0] || null;
+    }
+    return (
+      memoryStore.recordings.find(
+        (r) => r.id === recordingId && r.companyId === companyId
+      ) || null
+    );
+  },
+
+  async createRecording(companyId, payload) {
+    const storage = await getStorageMode();
+    const id = payload.id || `rec_${Date.now()}`;
+    if (storage.mode === "postgresql") {
+      const { rows } = await pool.query(
+        `INSERT INTO recordings (id, company_id, meeting_id, recording_type, audio_file_location, video_file_location, duration_seconds, processing_status, retention_expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+         RETURNING id, company_id AS "companyId", meeting_id AS "meetingId",
+                   recording_type AS "recordingType", audio_file_location AS "audioFileLocation",
+                   video_file_location AS "videoFileLocation", duration_seconds AS "durationSeconds",
+                   processing_status AS "processingStatus", retention_expires_at AS "retentionExpiresAt",
+                   created_at AS "createdAt"`,
+        [
+          id,
+          companyId,
+          payload.meetingId || null,
+          payload.recordingType || "audio_only",
+          payload.audioFileLocation || null,
+          payload.videoFileLocation || null,
+          payload.durationSeconds || 0,
+          payload.processingStatus || "stored",
+          payload.retentionExpiresAt || null,
+        ]
+      );
+      return { ...rows[0], fileName: payload.fileName, sizeBytes: payload.sizeBytes };
+    }
+    const record = {
+      id,
+      companyId,
+      meetingId: payload.meetingId || null,
+      recordingType: payload.recordingType || "audio_only",
+      audioFileLocation: payload.audioFileLocation || null,
+      videoFileLocation: payload.videoFileLocation || null,
+      fileName: payload.fileName,
+      sizeBytes: payload.sizeBytes || 0,
+      durationSeconds: payload.durationSeconds || 0,
+      processingStatus: payload.processingStatus || "stored",
+      retentionExpiresAt: payload.retentionExpiresAt || null,
+      createdAt: new Date().toISOString(),
+    };
+    memoryStore.recordings.unshift(record);
+    return record;
+  },
+
+  async deleteRecording(companyId, recordingId) {
+    const storage = await getStorageMode();
+    if (storage.mode === "postgresql") {
+      const { rows } = await pool.query(
+        `DELETE FROM recordings WHERE id = $1 AND company_id = $2
+         RETURNING id, audio_file_location AS "audioFileLocation", video_file_location AS "videoFileLocation"`,
+        [recordingId, companyId]
+      );
+      return rows[0] || null;
+    }
+    const idx = memoryStore.recordings.findIndex(
+      (r) => r.id === recordingId && r.companyId === companyId
+    );
+    if (idx === -1) return null;
+    const [removed] = memoryStore.recordings.splice(idx, 1);
+    return removed;
+  },
+
+  async purgeExpiredRecordings(companyId) {
+    const storage = await getStorageMode();
+    if (storage.mode === "postgresql") {
+      const { rows } = await pool.query(
+        `DELETE FROM recordings
+         WHERE company_id = $1 AND retention_expires_at IS NOT NULL AND retention_expires_at < NOW()
+         RETURNING id, audio_file_location AS "audioFileLocation", video_file_location AS "videoFileLocation"`,
+        [companyId]
+      );
+      return rows;
+    }
+    const now = Date.now();
+    const expired = memoryStore.recordings.filter(
+      (r) =>
+        r.companyId === companyId &&
+        r.retentionExpiresAt &&
+        new Date(r.retentionExpiresAt).getTime() < now
+    );
+    memoryStore.recordings = memoryStore.recordings.filter(
+      (r) => !expired.includes(r)
+    );
+    return expired;
+  },
+
   async createAuditLog(companyId, { actorName, actorRole, userId, action, target, detail, ipAddress }) {
     const storage = await getStorageMode();
     const id = `aud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;

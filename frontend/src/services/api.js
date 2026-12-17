@@ -97,6 +97,41 @@ class ApiClient {
   getCommitmentSummary() {
     return this.request("/commitments/summary");
   }
+
+  getRecordings() {
+    return this.request("/intelligence/recordings");
+  }
+
+  async uploadRecording(file, { meetingId, recordingType, durationSeconds, consentGiven }) {
+    const form = new FormData();
+    form.append("media", file);
+    if (meetingId) form.append("meetingId", meetingId);
+    form.append("recordingType", recordingType || "audio_only");
+    form.append("durationSeconds", String(durationSeconds || 0));
+    form.append("consentGiven", String(Boolean(consentGiven)));
+
+    const res = await fetch(`${API_BASE_URL}/intelligence/recordings/upload`, {
+      method: "POST",
+      headers: {
+        ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+      },
+      body: form,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  deleteRecording(id) {
+    return this.request(`/intelligence/recordings/${id}`, { method: "DELETE" });
+  }
+
+  extractScreenFrame({ timestampLabel, consentGiven, demoMode = true }) {
+    return this.request("/intelligence/screen-frame", {
+      method: "POST",
+      body: { timestampLabel, consentGiven, demoMode },
+    });
+  }
 }
 
 export const apiClient = new ApiClient();

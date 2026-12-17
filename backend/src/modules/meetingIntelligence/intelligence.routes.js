@@ -8,11 +8,12 @@ import { authenticate, requireRole } from "../../middleware/auth.js";
 import { HttpError } from "../../middleware/errorHandler.js";
 import { repository } from "../../services/repository.js";
 import { analyzeMeetingContent } from "./intelligence.service.js";
+import { extractScreenFrameIntelligence } from "./screenOcr.service.js";
 
 const router = Router();
 router.use(authenticate);
 
-// Store uploaded recordings on managed disk storage (not PostgreSQL bytea)
+// Store uploaded media in managed storage outside PostgreSQL
 const storage = multer.diskStorage({
   destination: (req, _file, cb) => {
     const companyDir = path.resolve(env.mediaStorageDir, req.companyId);
@@ -30,11 +31,13 @@ const upload = multer({
   limits: { fileSize: 100 * 1024 * 1024 },
 });
 
-const recordingsMetadata = [];
-
-router.get("/recordings", (req, res) => {
-  const list = recordingsMetadata.filter((r) => r.companyId === req.companyId);
-  res.json({ recordings: list });
+router.get("/recordings", async (req, res, next) => {
+  try {
+    const list = await repository.listRecordings(req.companyId);
+    res.json({ recordings: list });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.post(
@@ -46,39 +49,52 @@ router.post(
         throw new HttpError(400, "No media file uploaded under field 'media'.");
       }
 
-      const consentGiven = req.body?.consentGiven === "true" || req.body?.consentGiven === true;
+      const consentGiven =
+        req.body?.consentGiven === "true" || req.body?.consentGiven === true;
       if (!consentGiven) {
         fs.promises.unlink(req.file.path).catch(() => {});
         throw new HttpError(400, "Participant recording consent must be confirmed.");
       }
 
+      const allowedTypes = [
+        "audio_only",
+        "audio_video",
+        "screen_share",
+        "demo_simulation",
+      ];
+      const recordingType = allowedTypes.includes(req.body?.recordingType)
+        ? req.body.recordingType
+        : "audio_only";
+
       const retentionDays = Number(req.body?.retentionDays || 90);
       const expiresAt = new Date();
       expiresAt.setDate(expiresAt.getDate() + retentionDays);
 
-      const record = {
-        id: `rec_${Date.now()}`,
-        companyId: req.companyId,
+      const record = await repository.createRecording(req.companyId, {
         meetingId: req.body?.meetingId || null,
-        recordingType: req.body?.recordingType || "audio_only",
-        audioFileLocation: req.file.path,
+        recordingType,
+        audioFileLocation:
+          recordingType === "audio_only" || recordingType === "audio_video"
+            ? req.file.path
+            : null,
+        videoFileLocation:
+          recordingType === "audio_video" || recordingType === "screen_share"
+            ? req.file.path
+            : null,
         fileName: req.file.filename,
         sizeBytes: req.file.size,
         durationSeconds: Number(req.body?.durationSeconds || 0),
         processingStatus: "stored",
         retentionExpiresAt: expiresAt.toISOString(),
-        createdAt: new Date().toISOString(),
-      };
-
-      recordingsMetadata.unshift(record);
+      });
 
       await repository.createAuditLog(req.companyId, {
         userId: req.user.id,
         actorName: req.user.name,
         actorRole: req.user.role,
         action: "RECORDING_UPLOADED",
-        target: record.fileName,
-        detail: `Type: ${record.recordingType}, Size: ${record.sizeBytes} bytes`,
+        target: req.file.filename,
+        detail: `Type: ${record.recordingType}, Size: ${req.file.size} bytes`,
         ipAddress: req.ip,
       });
 
@@ -89,19 +105,46 @@ router.post(
   }
 );
 
+router.get("/recordings/:id/download", async (req, res, next) => {
+  try {
+    const rec = await repository.getRecordingById(req.companyId, req.params.id);
+    if (!rec) throw new HttpError(404, "Recording not found");
+
+    const filePath = rec.audioFileLocation || rec.videoFileLocation;
+    if (!filePath || !fs.existsSync(filePath)) {
+      throw new HttpError(404, "Stored media file not found on disk");
+    }
+
+    await repository.createAuditLog(req.companyId, {
+      userId: req.user.id,
+      actorName: req.user.name,
+      actorRole: req.user.role,
+      action: "RECORDING_DOWNLOADED",
+      target: rec.id,
+      detail: `Downloaded ${path.basename(filePath)}`,
+      ipAddress: req.ip,
+    });
+
+    res.download(filePath);
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.delete(
   "/recordings/:id",
   requireRole(["Super Admin", "Company Admin", "Manager"]),
   async (req, res, next) => {
     try {
-      const idx = recordingsMetadata.findIndex(
-        (r) => r.id === req.params.id && r.companyId === req.companyId
-      );
-      if (idx === -1) throw new HttpError(404, "Recording not found");
+      const removed = await repository.deleteRecording(req.companyId, req.params.id);
+      if (!removed) throw new HttpError(404, "Recording not found");
 
-      const [removed] = recordingsMetadata.splice(idx, 1);
-      if (removed.audioFileLocation) {
-        await fs.promises.unlink(removed.audioFileLocation).catch(() => {});
+      const filesToDelete = [
+        removed.audioFileLocation,
+        removed.videoFileLocation,
+      ].filter(Boolean);
+      for (const file of new Set(filesToDelete)) {
+        await fs.promises.unlink(file).catch(() => {});
       }
 
       await repository.createAuditLog(req.companyId, {
@@ -109,12 +152,73 @@ router.delete(
         actorName: req.user.name,
         actorRole: req.user.role,
         action: "RECORDING_DELETED",
-        target: removed.fileName,
+        target: removed.id,
         detail: "Securely removed media file and metadata",
         ipAddress: req.ip,
       });
 
       res.json({ deleted: true });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  "/recordings/purge-expired",
+  requireRole(["Super Admin", "Company Admin"]),
+  async (req, res, next) => {
+    try {
+      const purged = await repository.purgeExpiredRecordings(req.companyId);
+      for (const rec of purged) {
+        for (const file of new Set(
+          [rec.audioFileLocation, rec.videoFileLocation].filter(Boolean)
+        )) {
+          await fs.promises.unlink(file).catch(() => {});
+        }
+      }
+      await repository.createAuditLog(req.companyId, {
+        userId: req.user.id,
+        actorName: req.user.name,
+        actorRole: req.user.role,
+        action: "RECORDINGS_PURGED",
+        target: `${purged.length} expired recordings`,
+        detail: "Retention policy cleanup executed",
+        ipAddress: req.ip,
+      });
+      res.json({ purgedCount: purged.length });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  "/screen-frame",
+  upload.single("frame"),
+  async (req, res, next) => {
+    try {
+      const consentGiven =
+        req.body?.consentGiven === "true" || req.body?.consentGiven === true;
+      if (!consentGiven) {
+        if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+        throw new HttpError(400, "Participant screen-capture consent required.");
+      }
+
+      const demoMode = req.body?.demoMode !== "false" && req.body?.demoMode !== false;
+      const result = await extractScreenFrameIntelligence({
+        filePath: req.file?.path,
+        originalName: req.file?.originalname,
+        mimeType: req.file?.mimetype,
+        timestampLabel: req.body?.timestampLabel || "Live Frame",
+        demoMode,
+      });
+
+      if (req.file?.path) {
+        fs.promises.unlink(req.file.path).catch(() => {});
+      }
+
+      res.json(result);
     } catch (err) {
       next(err);
     }

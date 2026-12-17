@@ -21,6 +21,7 @@ export const env = {
     path.resolve(__dirname, "../../storage/media"),
   sttProvider: process.env.STT_PROVIDER || "faster-whisper",
   fasterWhisperUrl: process.env.FASTER_WHISPER_URL || "http://localhost:8000",
+  ocrServiceUrl: process.env.OCR_SERVICE_URL || "",
   llmProvider: process.env.LLM_PROVIDER || "ollama",
   llmApiUrl: process.env.LLM_API_URL || "http://localhost:11434/v1",
   llmApiKey: process.env.LLM_API_KEY || "",
