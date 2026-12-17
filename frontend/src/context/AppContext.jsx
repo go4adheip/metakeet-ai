@@ -360,6 +360,81 @@ export function AppProvider({ children }) {
     );
   };
 
+  const analyzeAndSyncMeetingSummary = async (meetingId) => {
+    const mtg = meetings.find((m) => m.id === meetingId);
+    if (!mtg) return null;
+
+    try {
+      const auth = await apiClient.demoLogin(currentUser.email);
+      apiClient.setToken(auth.token);
+      const analysis = await apiClient.analyzeIntelligence({
+        title: mtg.title,
+        participants: mtg.participants || [],
+        segments: mtg.transcriptPreview || [],
+        visualObservations: mtg.summary?.visualObservations || [],
+      });
+
+      const mergedSummary = {
+        ...analysis.summary,
+        continuity: mtg.summary?.continuity || null,
+        lastAnalyzedProvider: analysis.provider,
+      };
+
+      await apiClient.saveMeetingSummary(mtg.id, mergedSummary).catch(() => {});
+      updateMeetingSummary(mtg.id, mergedSummary);
+      return {
+        provider: analysis.provider,
+        syncedToBackend: true,
+        summary: mergedSummary,
+      };
+    } catch {
+      regenerateMeetingSummary(meetingId);
+      return {
+        provider: "local-demo-synthesis",
+        syncedToBackend: false,
+        summary: mtg.summary,
+      };
+    }
+  };
+
+  const syncExtractedActionsToTracker = (meetingId) => {
+    const mtg = meetings.find((m) => m.id === meetingId);
+    const agreed = mtg?.summary?.agreedActionItems || [];
+    if (!mtg || agreed.length === 0) return 0;
+
+    let addedCount = 0;
+    agreed.forEach((act) => {
+      const exists = actionItems.some(
+        (existing) =>
+          existing.meetingId === mtg.id &&
+          existing.title.toLowerCase() === act.task.toLowerCase()
+      );
+      if (!exists) {
+        addActionItem({
+          title: act.task,
+          description: `Extracted from ${mtg.title}`,
+          assignee: act.owner || "Not specified",
+          department: mtg.department || currentUser.department,
+          meetingId: mtg.id,
+          meetingTitle: mtg.title,
+          deadlineLabel: act.deadline || "Needs confirmation",
+          priority: "Medium",
+          status: "Pending",
+        });
+        addedCount += 1;
+      }
+    });
+
+    if (addedCount > 0) {
+      addAuditLog(
+        "COMMITMENTS_SYNCED",
+        mtg.title,
+        `Synced ${addedCount} extracted action item(s) to Action Items tracker`
+      );
+    }
+    return addedCount;
+  };
+
   // Action Items CRUD
   const addActionItem = (taskInput) => {
     const newItem = {
@@ -717,6 +792,8 @@ export function AppProvider({ children }) {
     toggleTranscriptHighlight,
     updateMeetingSummary,
     regenerateMeetingSummary,
+    analyzeAndSyncMeetingSummary,
+    syncExtractedActionsToTracker,
     addActionItem,
     updateActionItem,
     deleteActionItem,

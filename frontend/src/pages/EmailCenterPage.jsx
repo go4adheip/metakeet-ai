@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../context/appContextStore";
 import { EmptyState, StatusBadge } from "../components/ui/Common";
+import { AIWritingAssistant } from "../modules/aiWriting/AIWritingAssistant";
 import { formatMeetingDate } from "../utils/metrics";
 
 export function EmailCenterPage() {
@@ -163,6 +164,18 @@ export function EmailCenterPage() {
           integration and explicit confirmation.
         </span>
       </div>
+
+      {activeDraft && (
+        <AIWritingAssistant
+          meeting={
+            completedMeetings.find((m) => m.id === activeDraft.meetingId) ||
+            completedMeetings[0]
+          }
+          onApplyDraft={({ subject, body }) =>
+            updateEmailDraft(activeDraft.id, { subject, body })
+          }
+        />
+      )}
 
       {!activeDraft ? (
         <div className="content-card">

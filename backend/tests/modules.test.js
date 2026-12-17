@@ -150,7 +150,7 @@ describe("METAKEET AI Independent Modular APIs", () => {
     assert.ok(data.content.includes("Rahul Verma"));
   });
 
-  it("Meeting Memory compares existing meeting records for continuity", async () => {
+  it("Meeting Memory compares existing meeting records and supports search", async () => {
     const res = await fetch(
       `${baseUrl}/api/meeting-memory/compare?currentId=mtg_weekly_ops_current&baselineId=mtg_weekly_ops_prev`,
       { headers: { Authorization: `Bearer ${adminToken}` } }
@@ -162,6 +162,37 @@ describe("METAKEET AI Independent Modular APIs", () => {
       "Weekly Business Operations Review"
     );
     assert.ok(data.continuity.repeatedDiscussions.length >= 1);
+
+    const searchRes = await fetch(
+      `${baseUrl}/api/meeting-memory/search?q=Friday`,
+      { headers: { Authorization: `Bearer ${adminToken}` } }
+    );
+    assert.equal(searchRes.status, 200);
+    const searchData = await searchRes.json();
+    assert.ok(searchData.count >= 1);
+  });
+
+  it("Persists updated AI summary on existing meeting records", async () => {
+    const putRes = await fetch(
+      `${baseUrl}/api/meetings/mtg_weekly_ops_current/summary`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          overview: "Updated overview via Phase 5 summary test.",
+          objective: "Verify summary persistence",
+        }),
+      }
+    );
+    assert.equal(putRes.status, 200);
+    const putData = await putRes.json();
+    assert.equal(
+      putData.summary.overview,
+      "Updated overview via Phase 5 summary test."
+    );
   });
 
   it("Commitment Tracking summarizes existing action items accurately", async () => {

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   Check,
+  CheckSquare,
   Copy,
   Download,
   Edit3,
@@ -24,7 +25,8 @@ export function AISummariesPage() {
     selectedMeeting,
     setSelectedMeetingId,
     updateMeetingSummary,
-    regenerateMeetingSummary,
+    analyzeAndSyncMeetingSummary,
+    syncExtractedActionsToTracker,
     generateEmailForMeeting,
     navigateTo,
   } = useApp();
@@ -42,6 +44,34 @@ export function AISummariesPage() {
   const [isEditing, setIsEditing] = useState(false);
   const [copied, setCopied] = useState(false);
   const [editDraft, setEditDraft] = useState(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [statusToast, setStatusToast] = useState("");
+
+  const handleAnalyze = async () => {
+    if (!activeMeeting) return;
+    setAnalyzing(true);
+    const result = await analyzeAndSyncMeetingSummary(activeMeeting.id);
+    setAnalyzing(false);
+    if (result) {
+      setStatusToast(
+        result.syncedToBackend
+          ? `AI Analysis synced via backend (${result.provider}).`
+          : `Synthesized locally (${result.provider}).`
+      );
+      setTimeout(() => setStatusToast(""), 3200);
+    }
+  };
+
+  const handleSyncActions = () => {
+    if (!activeMeeting) return;
+    const count = syncExtractedActionsToTracker(activeMeeting.id);
+    setStatusToast(
+      count > 0
+        ? `Added ${count} new action item(s) to Action Items tracker.`
+        : "All extracted action items are already synced to Action Items."
+    );
+    setTimeout(() => setStatusToast(""), 3200);
+  };
 
   const startEditing = () => {
     if (!activeMeeting?.summary) return;
@@ -124,10 +154,20 @@ export function AISummariesPage() {
             <button
               type="button"
               className="secondary-button"
-              onClick={() => regenerateMeetingSummary(activeMeeting.id)}
+              disabled={analyzing}
+              onClick={handleAnalyze}
             >
               <RefreshCw size={15} />
-              Regenerate Summary
+              {analyzing ? "Analyzing..." : "Run AI Analysis"}
+            </button>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={handleSyncActions}
+              disabled={!summary?.agreedActionItems?.length}
+            >
+              <CheckSquare size={15} />
+              Sync Tasks to Tracker
             </button>
             <button
               type="button"
@@ -205,16 +245,21 @@ export function AISummariesPage() {
 
           {/* Main Report Surface */}
           <div className="content-card report-canvas">
+            {statusToast && (
+              <div className="saved-toast mb-20">
+                <Check size={14} /> {statusToast}
+              </div>
+            )}
             {!summary ? (
               <EmptyState
                 icon={Sparkles}
                 title="Summary not generated yet"
-                description="This meeting only contains raw audio capture. Click Regenerate Summary once transcript data is available."
+                description="This meeting only contains raw audio capture. Click Run AI Analysis to generate a structured summary."
                 action={
                   <button
                     type="button"
                     className="primary-button"
-                    onClick={() => regenerateMeetingSummary(activeMeeting.id)}
+                    onClick={handleAnalyze}
                   >
                     <Sparkles size={15} />
                     Generate Summary Now

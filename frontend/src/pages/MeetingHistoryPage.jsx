@@ -5,10 +5,12 @@ import {
   FileText,
   GitCompareArrows,
   History,
+  RefreshCw,
   Search,
   Users,
 } from "lucide-react";
 import { useApp } from "../context/appContextStore";
+import { apiClient } from "../services/api";
 import { EmptyState, StatusBadge } from "../components/ui/Common";
 import { formatMeetingDate } from "../utils/metrics";
 
@@ -34,6 +36,28 @@ export function MeetingHistoryPage() {
     "mtg_weekly_ops_current"
   );
   const [prevCompareId, setPrevCompareId] = useState("mtg_weekly_ops_prev");
+  const [memoryApiComparison, setMemoryApiComparison] = useState(null);
+  const [memorySourceLabel, setMemorySourceLabel] = useState("Local Continuity Store");
+  const [syncingMemory, setSyncingMemory] = useState(false);
+
+  const syncWithMeetingMemoryApi = async () => {
+    setSyncingMemory(true);
+    try {
+      const auth = await apiClient.demoLogin("aarav.sharma@vervecloud.in");
+      apiClient.setToken(auth.token);
+      const res = await apiClient.compareMeetingMemory(
+        currentCompareId,
+        prevCompareId
+      );
+      setMemoryApiComparison(res.continuity);
+      setMemorySourceLabel("Backend /api/meeting-memory/compare");
+    } catch {
+      setMemoryApiComparison(null);
+      setMemorySourceLabel("Local Continuity Store (Backend Offline)");
+    } finally {
+      setSyncingMemory(false);
+    }
+  };
 
   const filteredMeetings = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -50,6 +74,11 @@ export function MeetingHistoryPage() {
       return (
         m.title.toLowerCase().includes(q) ||
         m.department.toLowerCase().includes(q) ||
+        (m.summary?.overview || "").toLowerCase().includes(q) ||
+        (m.decisions || []).some((d) => d.toLowerCase().includes(q)) ||
+        (m.transcriptPreview || []).some((t) =>
+          t.text.toLowerCase().includes(q)
+        ) ||
         m.participants.some((p) => p.toLowerCase().includes(q))
       );
     });
@@ -62,6 +91,17 @@ export function MeetingHistoryPage() {
     pastMeetings[pastMeetings.length - 1];
 
   const comparison = useMemo(() => {
+    if (memoryApiComparison) {
+      return {
+        previouslyAgreed: memoryApiComparison.previouslyAgreedTasks || [],
+        completed: memoryApiComparison.completedTasks || [],
+        delayed: memoryApiComparison.delayedTasks || [],
+        unresolved: memoryApiComparison.unresolvedIssues || [],
+        changedDeadlines: memoryApiComparison.changedDeadlines || [],
+        newDecisions: memoryApiComparison.newDecisions || [],
+        repeated: memoryApiComparison.repeatedDiscussions || [],
+      };
+    }
     if (!currentMeeting || !previousMeeting) return null;
     if (currentMeeting.summary?.continuity && prevCompareId === "mtg_weekly_ops_prev") {
       return {
@@ -85,7 +125,7 @@ export function MeetingHistoryPage() {
       completed: prevTasks
         .filter((t) => t.status === "Completed")
         .map((t) => t.title),
-      delayed: prevTasks
+        delayed: prevTasks
         .filter((t) => t.status === "Overdue")
         .map((t) => `${t.title} — ${t.deadlineLabel}`),
       unresolved: [
@@ -100,7 +140,7 @@ export function MeetingHistoryPage() {
         )
       ),
     };
-  }, [currentMeeting, previousMeeting, actionItems, prevCompareId]);
+  }, [memoryApiComparison, currentMeeting, previousMeeting, actionItems, prevCompareId]);
 
   const downloadReport = (mtg) => {
     const content = [
@@ -159,7 +199,10 @@ export function MeetingHistoryPage() {
                 <span>Baseline Meeting</span>
                 <select
                   value={prevCompareId}
-                  onChange={(e) => setPrevCompareId(e.target.value)}
+                  onChange={(e) => {
+                    setPrevCompareId(e.target.value);
+                    setMemoryApiComparison(null);
+                  }}
                 >
                   {pastMeetings.map((m) => (
                     <option key={m.id} value={m.id}>
@@ -173,7 +216,10 @@ export function MeetingHistoryPage() {
                 <span>Current Meeting</span>
                 <select
                   value={currentCompareId}
-                  onChange={(e) => setCurrentCompareId(e.target.value)}
+                  onChange={(e) => {
+                    setCurrentCompareId(e.target.value);
+                    setMemoryApiComparison(null);
+                  }}
                 >
                   {pastMeetings.map((m) => (
                     <option key={m.id} value={m.id}>
@@ -182,6 +228,19 @@ export function MeetingHistoryPage() {
                   ))}
                 </select>
               </label>
+
+              <div className="header-actions">
+                <StatusBadge label={memorySourceLabel} variant="blue" />
+                <button
+                  type="button"
+                  className="secondary-button"
+                  disabled={syncingMemory}
+                  onClick={syncWithMeetingMemoryApi}
+                >
+                  <RefreshCw size={14} />
+                  {syncingMemory ? "Syncing..." : "Sync Memory API"}
+                </button>
+              </div>
             </div>
           </div>
 

@@ -132,6 +132,19 @@ class ApiClient {
       body: { timestampLabel, consentGiven, demoMode },
     });
   }
+
+  saveMeetingSummary(meetingId, summaryJson) {
+    return this.request(`/meetings/${encodeURIComponent(meetingId)}/summary`, {
+      method: "PUT",
+      body: summaryJson,
+    });
+  }
+
+  searchMeetingMemory(query) {
+    return this.request(
+      `/meeting-memory/search?q=${encodeURIComponent(query || "")}`
+    );
+  }
 }
 
 export const apiClient = new ApiClient();
