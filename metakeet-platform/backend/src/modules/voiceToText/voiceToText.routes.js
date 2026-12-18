@@ -29,7 +29,7 @@ const saveNoteSchema = z.object({
 });
 
 router.get("/status", async (_req, res) => {
-  const { reachable, workerHealth } = await checkSttWorkerHealth();
+  const { reachable, statusCode, error, workerHealth } = await checkSttWorkerHealth();
 
   res.json({
     provider: env.sttProvider,
@@ -38,6 +38,10 @@ router.get("/status", async (_req, res) => {
     speakerDiarization: Boolean(workerHealth?.speaker_diarization),
     endpointConfigured: Boolean(env.sttApiUrl),
     endpointReachable: reachable,
+    workerStatusCode: statusCode,
+    workerError: error,
+    authConfigured: Boolean(env.sttApiKey),
+    timeoutMs: env.sttTimeoutMs,
     supportedModes: ["browser_speech_recognition", "faster_whisper_upload"],
   });
 });
@@ -123,6 +127,8 @@ router.post("/transcribe", upload.single("audio"), async (req, res, next) => {
 
     res.json({
       provider: env.sttProvider,
+      model: data.model || null,
+      speakerDiarization: Boolean(data.speaker_diarization),
       text,
       segments,
     });

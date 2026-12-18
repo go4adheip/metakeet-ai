@@ -131,6 +131,18 @@ function buildAuthorizeCheck(
   };
 }
 
+export function getAiServicesStatus(currentEnv = env) {
+  return {
+    sttConfigured: Boolean(currentEnv.sttApiUrl),
+    llmConfigured: Boolean(currentEnv.llmApiUrl),
+    ocrConfigured: Boolean(currentEnv.ocrApiUrl),
+    ocrRequired: false,
+    sttProvider: currentEnv.sttProvider,
+    llmProvider: currentEnv.llmProvider,
+    llmModel: currentEnv.llmApiUrl ? currentEnv.llmModel : null,
+  };
+}
+
 router.get("/", authenticate, async (req, res, next) => {
   try {
     const { rows } = await pool.query(
@@ -140,11 +152,7 @@ router.get("/", authenticate, async (req, res, next) => {
     );
     res.json({
       integrations: rows,
-      aiServices: {
-        sttConfigured: Boolean(env.sttApiUrl),
-        llmConfigured: Boolean(env.llmApiUrl),
-        ocrConfigured: Boolean(env.ocrApiUrl),
-      },
+      aiServices: getAiServicesStatus(),
     });
   } catch (err) {
     next(err);

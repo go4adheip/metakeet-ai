@@ -256,7 +256,7 @@ export function TeamsSidePanelPage() {
             .map((s, idx) => ({
               id: `seg_${Date.now()}_${idx}`,
               time: s.time || nowStamp(),
-              speaker: speakerName || "Speaker",
+              speaker: s.speaker || "Speaker",
               text: s.text.trim(),
               important: false,
             }));
@@ -272,7 +272,7 @@ export function TeamsSidePanelPage() {
               {
                 id: `seg_${Date.now()}`,
                 time: nowStamp(),
-                speaker: speakerName || "Speaker",
+                speaker: "Speaker",
                 text: sttRes.text.trim(),
                 important: false,
               },

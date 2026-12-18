@@ -120,12 +120,13 @@ export async function transcribeRecordingFile({
     language,
   });
   const rawSegments = Array.isArray(data.segments) ? data.segments : [];
+  const diarized = Boolean(data.speaker_diarization);
   let segments = rawSegments
     .filter((s) => s.text && String(s.text).trim())
     .map((s, idx) => ({
       id: `seg_${Date.now()}_${idx}`,
       time: s.start != null ? formatSecondsStamp(s.start) : "00:00",
-      speaker: s.speaker || speakerName || "Speaker",
+      speaker: diarized && s.speaker ? s.speaker : "Speaker",
       text: String(s.text).trim(),
       important: false,
     }));
@@ -135,7 +136,7 @@ export async function transcribeRecordingFile({
       {
         id: `seg_${Date.now()}_0`,
         time: "00:00",
-        speaker: speakerName || "Speaker",
+        speaker: "Speaker",
         text: String(data.text).trim(),
         important: false,
       },
@@ -220,6 +221,7 @@ export async function generateMeetingSummaryFromDb({
       messages: [{ role: "user", content: prompt }],
       response_format: { type: "json_object" },
     }),
+    signal: AbortSignal.timeout(env.llmTimeoutMs),
   });
 
   if (!llmRes.ok) {
@@ -408,7 +410,7 @@ export async function processMeetingPipeline({
           mimeType: rec.mimeType,
           fileName: rec.fileName,
           language,
-          speakerName: user?.name || "Speaker",
+          speakerName: "Speaker",
         });
         result.transcriptSaved = true;
         result.segmentCount = Array.isArray(transcript.segments) ? transcript.segments.length : 0;
@@ -459,6 +461,10 @@ export async function processMeetingPipeline({
     } catch (err) {
       result.warnings.push(`AI summary failed: ${err.message}`);
     }
+  } else if (hasSpeech && !env.llmApiUrl) {
+    result.warnings.push(
+      "Transcript saved, but LLM_API_URL is not configured on the backend so AI Summary, Action Items, and Email Draft generation were skipped."
+    );
   } else if (!hasSpeech) {
     result.warnings.push(
       "No spoken audio was detected in the recording (check microphone input or add transcript lines manually)."

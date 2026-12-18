@@ -4,6 +4,7 @@ import {
   Copy,
   Laptop,
   Mic,
+  RefreshCw,
   Save,
   Square,
   Trash2,
@@ -39,6 +40,7 @@ export function VoiceToTextPage() {
   const [interimText, setInterimText] = useState("");
   const [listening, setListening] = useState(false);
   const [micRecording, setMicRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [recordedAudioUrl, setRecordedAudioUrl] = useState(null);
   const [seconds, setSeconds] = useState(0);
   const [notes, setNotes] = useState([]);
@@ -51,6 +53,15 @@ export function VoiceToTextPage() {
   const mediaRecorderRef = useRef(null);
   const mediaChunksRef = useRef([]);
   const timerRef = useRef(null);
+
+  const refreshSttStatus = async () => {
+    try {
+      const statusRes = await platformApi.getVoiceStatus();
+      setSttStatus(statusRes);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -173,19 +184,34 @@ export function VoiceToTextPage() {
           form.append("prompt", vocabularyHint.trim());
         }
 
+        setTranscribing(true);
+        setFeedback("Transcribing recorded mic audio via Faster-Whisper...");
         try {
           const res = await platformApi.transcribeAudioFile(form);
-          const nextText = cleanTranscriptSpacing(res.text);
+          const rawText =
+            res.text ||
+            (Array.isArray(res.segments)
+              ? res.segments.map((s) => s.text).filter(Boolean).join(" ")
+              : "");
+          const nextText = cleanTranscriptSpacing(rawText);
           if (nextText) {
             setTranscriptText((prev) => (prev ? `${prev}\n${nextText}` : nextText));
-            setFeedback(`Transcribed recorded mic audio via ${res.provider}.`);
+            setFeedback(
+              `Transcribed recorded mic audio via ${res.provider}${
+                res.model ? ` (${res.model})` : ""
+              }.`
+            );
           } else {
             setFeedback("No clear speech detected in recording (filtered by VAD).");
           }
+          refreshSttStatus();
         } catch (err) {
+          setFeedback("");
           setError(
             `Recorded audio ready for playback, but server STT failed: ${err.message}`
           );
+        } finally {
+          setTranscribing(false);
         }
       };
 
@@ -209,7 +235,8 @@ export function VoiceToTextPage() {
     const file = e.target.files?.[0];
     if (!file) return;
     setError("");
-    setFeedback("");
+    setTranscribing(true);
+    setFeedback(`Uploading "${file.name}" to Faster-Whisper STT worker...`);
     try {
       const form = new FormData();
       form.append("audio", file);
@@ -218,16 +245,26 @@ export function VoiceToTextPage() {
         form.append("prompt", vocabularyHint.trim());
       }
       const res = await platformApi.transcribeAudioFile(form);
-      const nextText = cleanTranscriptSpacing(res.text);
+      const rawText =
+        res.text ||
+        (Array.isArray(res.segments)
+          ? res.segments.map((s) => s.text).filter(Boolean).join(" ")
+          : "");
+      const nextText = cleanTranscriptSpacing(rawText);
       if (nextText) {
         setTranscriptText((prev) => (prev ? `${prev}\n${nextText}` : nextText));
-        setFeedback(`Transcribed via ${res.provider}.`);
+        setFeedback(
+          `Transcribed via ${res.provider}${res.model ? ` (${res.model})` : ""}.`
+        );
       } else {
         setFeedback("No clear speech detected in uploaded audio.");
       }
+      refreshSttStatus();
     } catch (err) {
+      setFeedback("");
       setError(err.message);
     } finally {
+      setTranscribing(false);
       e.target.value = "";
     }
   };
@@ -293,11 +330,20 @@ export function VoiceToTextPage() {
                     sttStatus.model ? ` · ${sttStatus.model}` : ""
                   }${sttStatus.vadEnabled ? " · VAD" : ""})`
                 : sttStatus?.endpointConfigured
-                ? "STT Worker Unreachable"
+                ? "STT Worker Unreachable (or waking up)"
                 : "STT_API_URL Not Configured"
             }
             variant={sttStatus?.endpointReachable ? "success" : "warning"}
           />
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={refreshSttStatus}
+            disabled={transcribing}
+            title="Recheck Faster-Whisper worker status"
+          >
+            <RefreshCw size={14} /> Check STT
+          </button>
         </div>
       </div>
 
@@ -362,11 +408,11 @@ export function VoiceToTextPage() {
             <button
               type="button"
               className="secondary-button"
-              disabled={listening}
+              disabled={listening || transcribing}
               onClick={startMicToWhisper}
             >
               <Mic size={15} />
-              Record Mic → Whisper STT
+              {transcribing ? "Transcribing..." : "Record Mic → Whisper STT"}
             </button>
           ) : (
             <button
@@ -381,8 +427,14 @@ export function VoiceToTextPage() {
 
           <label className="secondary-button">
             <Upload size={15} />
-            Transcribe Audio File
-            <input type="file" accept="audio/*" hidden onChange={handleAudioUpload} />
+            {transcribing ? "Transcribing Audio..." : "Transcribe Audio File"}
+            <input
+              type="file"
+              accept="audio/*"
+              hidden
+              disabled={transcribing}
+              onChange={handleAudioUpload}
+            />
           </label>
         </div>
 

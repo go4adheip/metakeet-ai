@@ -96,6 +96,9 @@ export function TranscriptionPage() {
             p?.summarySaved ? " and generated AI Summary" : ""
           }.`
         );
+        if (p?.warnings?.length > 0) {
+          setError(p.warnings.join(" "));
+        }
       }
     } catch (err) {
       setError(err.message);

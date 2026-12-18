@@ -37,19 +37,41 @@ export async function buildCompanyVocabularyPrompt(companyId, userHints = "") {
 /**
  * Probes the configured Faster-Whisper STT worker's /health endpoint.
  */
-export async function checkSttWorkerHealth(timeoutMs = 3500) {
+export async function checkSttWorkerHealth(timeoutMs = env.sttHealthTimeoutMs) {
   if (!env.sttApiUrl) {
-    return { reachable: false, workerHealth: null };
+    return {
+      reachable: false,
+      statusCode: null,
+      error: "STT_API_URL is not configured",
+      workerHealth: null,
+    };
   }
   try {
     const r = await fetch(`${env.sttApiUrl}/health`, {
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!r.ok) return { reachable: false, workerHealth: null };
+    if (!r.ok) {
+      return {
+        reachable: false,
+        statusCode: r.status,
+        error: `Worker health returned HTTP ${r.status}`,
+        workerHealth: null,
+      };
+    }
     const workerHealth = await r.json().catch(() => null);
-    return { reachable: true, workerHealth };
-  } catch {
-    return { reachable: false, workerHealth: null };
+    return {
+      reachable: true,
+      statusCode: r.status,
+      error: null,
+      workerHealth,
+    };
+  } catch (err) {
+    return {
+      reachable: false,
+      statusCode: null,
+      error: err?.message || "STT worker unreachable",
+      workerHealth: null,
+    };
   }
 }
 
@@ -107,10 +129,22 @@ export async function requestFasterWhisperTranscription({
 
   if (!upstream.ok) {
     const msg = await upstream.text().catch(() => "");
-    throw new HttpError(
-      upstream.status === 401 ? 502 : 502,
-      `STT service error (${upstream.status}): ${msg}`
-    );
+    if (upstream.status === 401 || upstream.status === 403) {
+      throw new HttpError(
+        502,
+        `STT worker authentication failed (${upstream.status}). Verify STT_API_KEY in Node backend matches metakeet-stt-worker.`
+      );
+    }
+    if (upstream.status === 413) {
+      throw new HttpError(
+        413,
+        msg || "Audio upload exceeds the STT worker's maximum upload size."
+      );
+    }
+    if (upstream.status === 400 || upstream.status === 422) {
+      throw new HttpError(422, msg || `STT worker rejected audio (${upstream.status}).`);
+    }
+    throw new HttpError(502, `STT service error (${upstream.status}): ${msg}`);
   }
 
   return upstream.json();

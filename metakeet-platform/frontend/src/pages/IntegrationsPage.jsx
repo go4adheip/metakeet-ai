@@ -271,12 +271,22 @@ export function IntegrationsPage() {
               variant={aiServices.sttConfigured ? "success" : "warning"}
             />
             <StatusBadge
-              label={`LLM_API_URL: ${aiServices.llmConfigured ? "Configured" : "Not Set"}`}
+              label={
+                aiServices.llmConfigured
+                  ? `LLM_API_URL: Configured${
+                      aiServices.llmModel ? ` (${aiServices.llmModel})` : ""
+                    }`
+                  : "LLM_API_URL: Not Set (Required for AI Summaries & MOM)"
+              }
               variant={aiServices.llmConfigured ? "success" : "warning"}
             />
             <StatusBadge
-              label={`OCR_API_URL: ${aiServices.ocrConfigured ? "Configured" : "Not Set"}`}
-              variant={aiServices.ocrConfigured ? "success" : "warning"}
+              label={
+                aiServices.ocrConfigured
+                  ? "OCR_API_URL: Configured"
+                  : "OCR_API_URL: Optional / Disabled"
+              }
+              variant={aiServices.ocrConfigured ? "success" : "neutral"}
             />
           </div>
         </div>

@@ -2,7 +2,8 @@ import http from "node:http";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "../src/app.js";
-import { env } from "../src/config/env.js";
+import { env, normalizeLlmBaseUrl, normalizeSttBaseUrl } from "../src/config/env.js";
+import { signToken } from "../src/middleware/auth.js";
 import {
   buildFreeUnlimitedSubscription,
   FREE_UNLIMITED_ENTITLEMENTS,
@@ -14,7 +15,10 @@ import {
   validateWorkspaceMicrosoftAccount,
 } from "../src/modules/integrations/microsoftWorkspaceAuth.js";
 import { parseLlmSummaryJson } from "../src/services/meetingProcessing.service.js";
-import { getFrontendRedirectOrigin } from "../src/modules/integrations/integrations.routes.js";
+import {
+  getAiServicesStatus,
+  getFrontendRedirectOrigin,
+} from "../src/modules/integrations/integrations.routes.js";
 import {
   checkSttWorkerHealth,
   requestFasterWhisperTranscription,
@@ -241,11 +245,20 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
     assert.equal(res.status, 400);
   });
 
-  it("normalizes STT URLs and forwards STT_API_KEY cleanly to the worker", async () => {
+  it("normalizes STT URLs, authenticates status checks, and handles worker auth/timeout errors", async () => {
     assert.equal(env.sttApiUrl.endsWith("/"), false);
+    assert.equal(
+      normalizeSttBaseUrl("https://metakeet-stt-worker.onrender.com/v1/audio/transcriptions/"),
+      "https://metakeet-stt-worker.onrender.com"
+    );
+    assert.equal(
+      normalizeSttBaseUrl("https://metakeet-stt-worker.onrender.com/health"),
+      "https://metakeet-stt-worker.onrender.com"
+    );
 
     const prevUrl = env.sttApiUrl;
     const prevKey = env.sttApiKey;
+    const prevTimeout = env.sttTimeoutMs;
     try {
       env.sttApiUrl = "";
       await assert.rejects(
@@ -258,13 +271,16 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
       );
 
       let seenAuth = "";
+      let mode = "ok";
       const mockWorker = http.createServer((req, res) => {
         if (req.url === "/health") {
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(
             JSON.stringify({
               status: "ok",
+              model: "tiny",
               configured_model: "tiny",
+              vad_filter: true,
               ocr_enabled: false,
               speaker_diarization: false,
             })
@@ -275,6 +291,25 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
           seenAuth = req.headers.authorization || "";
           req.resume();
           req.on("end", () => {
+            if (mode === "unauthorized") {
+              res.writeHead(401, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ detail: "Unauthorized" }));
+              return;
+            }
+            if (mode === "too_large") {
+              res.writeHead(413, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ detail: "File too large" }));
+              return;
+            }
+            if (mode === "slow") {
+              setTimeout(() => {
+                if (!res.writableEnded) {
+                  res.writeHead(200, { "Content-Type": "application/json" });
+                  res.end(JSON.stringify({ text: "late" }));
+                }
+              }, 300);
+              return;
+            }
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(
               JSON.stringify({
@@ -284,8 +319,8 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
                 segments: [
                   {
                     speaker: "Speaker",
-                    start_seconds: 0,
-                    end_seconds: 1.2,
+                    start: 0,
+                    end: 1.2,
                     text: "Action item confirmed.",
                   },
                 ],
@@ -306,8 +341,28 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
 
         const health = await checkSttWorkerHealth(2000);
         assert.equal(health.reachable, true);
+        assert.equal(health.statusCode, 200);
         assert.equal(health.workerHealth?.configured_model, "tiny");
         assert.equal(health.workerHealth?.speaker_diarization, false);
+
+        const token = signToken({
+          id: "00000000-0000-0000-0000-000000000001",
+          companyId: "00000000-0000-0000-0000-000000000002",
+          role: "Company Admin",
+          email: "test@metakeet.ai",
+          name: "Test Admin",
+        });
+        const statusRes = await fetch(`${baseUrl}/api/voice-to-text/status`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        assert.equal(statusRes.status, 200);
+        const statusJson = await statusRes.json();
+        assert.equal(statusJson.endpointConfigured, true);
+        assert.equal(statusJson.endpointReachable, true);
+        assert.equal(statusJson.model, "tiny");
+        assert.equal(statusJson.vadEnabled, true);
+        assert.equal(statusJson.speakerDiarization, false);
+        assert.equal(statusJson.authConfigured, true);
 
         const stt = await requestFasterWhisperTranscription({
           companyId: null,
@@ -320,12 +375,76 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
         assert.equal(stt.text, "Action item confirmed.");
         assert.equal(stt.model, "tiny");
         assert.equal(stt.segments[0].speaker, "Speaker");
+
+        mode = "unauthorized";
+        await assert.rejects(
+          () =>
+            requestFasterWhisperTranscription({
+              companyId: null,
+              bytes: Buffer.from("RIFFtest"),
+            }),
+          (err) => err.status === 502 && /STT_API_KEY/i.test(err.message)
+        );
+
+        mode = "too_large";
+        await assert.rejects(
+          () =>
+            requestFasterWhisperTranscription({
+              companyId: null,
+              bytes: Buffer.from("RIFFtest"),
+            }),
+          (err) => err.status === 413
+        );
+
+        mode = "slow";
+        env.sttTimeoutMs = 50;
+        await assert.rejects(
+          () =>
+            requestFasterWhisperTranscription({
+              companyId: null,
+              bytes: Buffer.from("RIFFtest"),
+            }),
+          (err) => err.status === 504
+        );
       } finally {
         await new Promise((resolve) => mockWorker.close(resolve));
       }
     } finally {
       env.sttApiUrl = prevUrl;
       env.sttApiKey = prevKey;
+      env.sttTimeoutMs = prevTimeout;
     }
+  });
+
+  it("reports Server AI Environment Status booleans without exposing URLs or secrets", () => {
+    assert.equal(
+      normalizeLlmBaseUrl("https://llm.example.com/v1/chat/completions/"),
+      "https://llm.example.com/v1"
+    );
+
+    const status = getAiServicesStatus({
+      sttApiUrl: "https://stt.internal.example",
+      sttApiKey: "super-secret-stt-key",
+      sttProvider: "faster-whisper",
+      llmApiUrl: "",
+      llmApiKey: "super-secret-llm-key",
+      llmProvider: "ollama",
+      llmModel: "qwen2.5:3b",
+      ocrApiUrl: "",
+    });
+
+    assert.deepEqual(status, {
+      sttConfigured: true,
+      llmConfigured: false,
+      ocrConfigured: false,
+      ocrRequired: false,
+      sttProvider: "faster-whisper",
+      llmProvider: "ollama",
+      llmModel: null,
+    });
+
+    const serialized = JSON.stringify(status);
+    assert.equal(serialized.includes("super-secret"), false);
+    assert.equal(serialized.includes("stt.internal.example"), false);
   });
 });

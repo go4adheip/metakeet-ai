@@ -10,6 +10,17 @@ dotenv.config({ path: path.resolve(__dirname, "../../.env") });
 const stripTrailingSlash = (val = "") =>
   String(val || "").trim().replace(/\/+$/, "");
 
+export function normalizeSttBaseUrl(val = "") {
+  return stripTrailingSlash(val).replace(
+    /\/(v1\/audio\/transcriptions|health)$/i,
+    ""
+  );
+}
+
+export function normalizeLlmBaseUrl(val = "") {
+  return stripTrailingSlash(val).replace(/\/chat\/completions$/i, "");
+}
+
 export const env = {
   host:
     process.env.HOST ||
@@ -29,14 +40,20 @@ export const env = {
     process.env.MEDIA_STORAGE_DIR ||
     path.resolve(__dirname, "../../storage/media"),
   sttProvider: process.env.STT_PROVIDER || "faster-whisper",
-  sttApiUrl: stripTrailingSlash(process.env.STT_API_URL),
+  sttApiUrl: normalizeSttBaseUrl(
+    process.env.STT_API_URL || process.env.FASTER_WHISPER_URL
+  ),
   sttApiKey: process.env.STT_API_KEY || "",
   sttTimeoutMs: Number(process.env.STT_TIMEOUT_MS) || 120000,
+  sttHealthTimeoutMs: Number(process.env.STT_HEALTH_TIMEOUT_MS) || 15000,
   llmProvider: process.env.LLM_PROVIDER || "ollama",
-  llmApiUrl: stripTrailingSlash(process.env.LLM_API_URL),
+  llmApiUrl: normalizeLlmBaseUrl(process.env.LLM_API_URL),
   llmApiKey: process.env.LLM_API_KEY || "",
   llmModel: process.env.LLM_MODEL || "llama3.1:8b",
-  ocrApiUrl: stripTrailingSlash(process.env.OCR_API_URL),
+  llmTimeoutMs: Number(process.env.LLM_TIMEOUT_MS) || 120000,
+  ocrApiUrl: stripTrailingSlash(
+    process.env.OCR_API_URL || process.env.OCR_SERVICE_URL
+  ),
   azureTenantId: process.env.AZURE_TENANT_ID || "",
   azureClientId: process.env.AZURE_CLIENT_ID || "",
   azureClientSecret: process.env.AZURE_CLIENT_SECRET || "",

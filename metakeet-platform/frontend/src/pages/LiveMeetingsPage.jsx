@@ -236,6 +236,9 @@ export function LiveMeetingsPage() {
             summaryParts.length ? ` — Generated: ${summaryParts.join(", ")}.` : "."
           }`
         );
+        if (proc?.warnings?.length > 0) {
+          setError(proc.warnings.join(" "));
+        }
       }
 
       setTitle("");
