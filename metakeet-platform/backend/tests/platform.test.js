@@ -6,7 +6,9 @@ import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "../src/app.js";
 import { env, normalizeLlmBaseUrl, normalizeSttBaseUrl } from "../src/config/env.js";
+import { pool } from "../src/db/pool.js";
 import { signToken } from "../src/middleware/auth.js";
+import { encryptToken } from "../src/services/tokenCrypto.js";
 import {
   buildFreeUnlimitedSubscription,
   FREE_UNLIMITED_ENTITLEMENTS,
@@ -17,7 +19,11 @@ import {
   isGenericMicrosoftTenant,
   validateWorkspaceMicrosoftAccount,
 } from "../src/modules/integrations/microsoftWorkspaceAuth.js";
-import { parseLlmSummaryJson } from "../src/services/meetingProcessing.service.js";
+import {
+  generateMeetingSummaryFromDb,
+  parseLlmSummaryJson,
+  resolveMeetingSenderIdentity,
+} from "../src/services/meetingProcessing.service.js";
 import {
   getAiServicesStatus,
   getFrontendRedirectOrigin,
@@ -618,6 +624,8 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
       ["GET", "/api/automation/reminders/due"],
       ["GET", "/api/automation/events/failed"],
       ["GET", "/api/automation/integrations-health"],
+      ["GET", "/api/automation/meetings/latest"],
+      ["GET", "/api/automation/recordings/00000000-0000-0000-0000-000000000001/download"],
       ["POST", "/api/automation/events/retry"],
       ["POST", "/api/automation/meetings"],
       ["POST", "/api/automation/action-items"],
@@ -690,6 +698,130 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
       env.sttApiUrl = prevUrl;
       await new Promise((resolve) => mockStt.close(resolve));
       fs.rmSync(tmpAudio, { force: true });
+    }
+  });
+
+  it("resolveMeetingSenderIdentity rejects generic automation names and resolves connected Outlook user", async (t) => {
+    const encryptedOutlook = encryptToken({ connected_name: "Adheip Srivastava" });
+    t.mock.method(pool, "query", async (sql) => {
+      if (sql.includes("FROM integrations")) {
+        return { rows: [{ tokenEncrypted: encryptedOutlook }] };
+      }
+      return { rows: [] };
+    });
+
+    const fromAutomation = await resolveMeetingSenderIdentity({
+      companyId: "00000000-0000-0000-0000-000000000001",
+      senderName: "n8n Automation",
+    });
+    assert.equal(fromAutomation.name, "Adheip Srivastava");
+
+    const explicit = await resolveMeetingSenderIdentity({
+      companyId: "00000000-0000-0000-0000-000000000001",
+      senderName: "Adheip Srivastava",
+    });
+    assert.equal(explicit.name, "Adheip Srivastava");
+  });
+
+  it("generateMeetingSummaryFromDb grounds Meeting Date/Current Date and uses temperature 0", async (t) => {
+    let capturedBody = null;
+    const mockLlm = http.createServer((req, res) => {
+      if (req.url === "/v1/chat/completions" && req.method === "POST") {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          capturedBody = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      overview: "Phase two deployment approval for ₹50,000.",
+                      keyPoints: ["Approved phase two deployment for ₹50,000."],
+                      decisions: ["Approved the phase two deployment for ₹50,000."],
+                      agreedActionItems: [
+                        {
+                          task: "Deliver final client audit report",
+                          owner: "Rahul",
+                          deadline: "December 28, 2026",
+                        },
+                      ],
+                      pendingDiscussions: [],
+                      nextSteps: [],
+                    }),
+                  },
+                },
+              ],
+            })
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    t.mock.method(pool, "query", async (sql, params = []) => {
+      if (sql.includes("FROM meetings m")) {
+        return {
+          rows: [
+            {
+              id: "m-test-1",
+              title: "Microsoft Teams Verification Meeting",
+              meetingDate: "2026-12-18T12:00:00Z",
+              fullText:
+                "Decision: we approved the phase two deployment for fifty thousand rupees. Action item: Rahul will deliver the final client audit report by December 28, 2026.",
+            },
+          ],
+        };
+      }
+      if (sql.includes("INSERT INTO meeting_summaries")) {
+        return {
+          rows: [
+            {
+              id: "sum-1",
+              meetingId: params[1],
+              summary: JSON.parse(params[2]),
+              aiProvider: params[3],
+            },
+          ],
+        };
+      }
+      if (sql.includes("UPDATE meetings SET status")) {
+        return { rows: [] };
+      }
+      return { rows: [] };
+    });
+
+    const prevLlmUrl = env.llmApiUrl;
+    const prevLlmProvider = env.llmProvider;
+    const prevLlmModel = env.llmModel;
+    try {
+      await new Promise((resolve) => mockLlm.listen(0, "127.0.0.1", resolve));
+      env.llmApiUrl = `http://127.0.0.1:${mockLlm.address().port}`;
+      env.llmProvider = "ollama";
+      env.llmModel = "qwen2.5:3b";
+
+      const result = await generateMeetingSummaryFromDb({
+        companyId: "00000000-0000-0000-0000-000000000001",
+        meetingId: "m-test-1",
+      });
+
+      assert.equal(capturedBody.temperature, 0);
+      const userPrompt = capturedBody.messages[0].content;
+      assert.ok(userPrompt.includes("Meeting Date: 2026-12-18"));
+      assert.ok(userPrompt.includes("Current Date:"));
+      assert.ok(userPrompt.includes("Needs confirmation"));
+      assert.ok(userPrompt.includes("one year ago"));
+      assert.equal(result.summary.agreedActionItems[0].owner, "Rahul");
+      assert.equal(result.summary.agreedActionItems[0].deadline, "December 28, 2026");
+    } finally {
+      env.llmApiUrl = prevLlmUrl;
+      env.llmProvider = prevLlmProvider;
+      env.llmModel = prevLlmModel;
+      await new Promise((resolve) => mockLlm.close(resolve));
     }
   });
 });

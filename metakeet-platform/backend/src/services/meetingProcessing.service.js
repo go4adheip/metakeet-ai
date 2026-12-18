@@ -7,6 +7,7 @@ import { writeAuditLog } from "./audit.js";
 import { requestFasterWhisperTranscription } from "./sttClient.service.js";
 import { dispatchMeetingCompletedEvent } from "./automationWebhook.service.js";
 import { scheduleFifoCleanup } from "./recordingCleanup.service.js";
+import { decryptToken } from "./tokenCrypto.js";
 
 export const summarySchema = z.object({
   overview: z.string().default(""),
@@ -189,7 +190,7 @@ export async function generateMeetingSummaryFromDb({
   }
 
   const mtgRes = await pool.query(
-    `SELECT m.id, m.title, tr.full_text AS "fullText"
+    `SELECT m.id, m.title, m.meeting_date AS "meetingDate", tr.full_text AS "fullText"
      FROM meetings m
      LEFT JOIN transcripts tr ON tr.meeting_id = m.id
      WHERE m.id = $1 AND m.company_id = $2 LIMIT 1`,
@@ -204,10 +205,19 @@ export async function generateMeetingSummaryFromDb({
     );
   }
 
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const meetingDateIso = mtg.meetingDate
+    ? new Date(mtg.meetingDate).toISOString().slice(0, 10)
+    : todayIso;
+
   const prompt = [
     "Return ONLY valid JSON with these exact keys: overview (string), objective (string), keyPoints (array of strings), decisions (array of strings), operationalControls (array of strings), businessDevelopment (array of strings), issuesAndChallenges (array of strings), agreedActionItems (array of {task, owner, deadline}), pendingDiscussions (array of strings), nextSteps (array of strings), visualObservations (array of strings).",
-    "Base your summary strictly on the transcript below. Do not invent facts, names, or dates. Use 'YYYY-MM-DD' ISO format for deadline when a specific calendar date is mentioned, otherwise 'Needs confirmation'.",
-    `Meeting: ${mtg.title}`,
+    "STRICT FACTUAL GROUNDING RULES:",
+    "1. Base every sentence strictly on what was explicitly spoken in the transcript below. Never invent facts, historical context, background stories, or relative time phrases like 'one year ago'.",
+    "2. Preserve exact spoken monetary amounts, numbers, currency names/symbols (e.g., fifty thousand rupees / ₹50,000), person names, deliverable names, and calendar dates verbatim.",
+    "3. For agreedActionItems: set owner to the exact spoken person name, and set deadline to YYYY-MM-DD ISO format when a specific calendar date is spoken (keeping the exact spoken year, e.g., 2026-12-28 for December 28, 2026). If any owner, deliverable, amount, or deadline is missing or unclear, write 'Needs confirmation'.",
+    `Meeting Title: ${mtg.title}`,
+    `Meeting Date: ${meetingDateIso} (Current Date: ${todayIso})`,
     `Transcript:\n${mtg.fullText}`,
   ].join("\n\n");
 
@@ -224,7 +234,7 @@ export async function generateMeetingSummaryFromDb({
     },
     body: JSON.stringify({
       model: env.llmModel,
-      temperature: 0.1,
+      temperature: 0.0,
       messages: [{ role: "user", content: prompt }],
       response_format: { type: "json_object" },
     }),
@@ -308,13 +318,87 @@ export async function syncActionItemsFromSummary({ companyId, meetingId, summary
   return createdCount;
 }
 
+export async function resolveMeetingSenderIdentity({
+  companyId,
+  userId = null,
+  meetingId = null,
+  senderName = "",
+}) {
+  const cleanCandidate = String(senderName || "").trim();
+  const isGenericAutomation =
+    !cleanCandidate ||
+    cleanCandidate.toLowerCase() === "n8n automation" ||
+    cleanCandidate.toLowerCase() === "metakeet ai";
+
+  if (!isGenericAutomation) {
+    return { userId, name: cleanCandidate };
+  }
+
+  if (userId) {
+    const uRes = await pool.query(
+      `SELECT id, name FROM users WHERE id = $1 AND company_id = $2 LIMIT 1`,
+      [userId, companyId]
+    );
+    if (uRes.rows[0]?.name) {
+      return { userId: uRes.rows[0].id, name: uRes.rows[0].name };
+    }
+  }
+
+  if (meetingId) {
+    const mUser = await pool.query(
+      `SELECT u.id, u.name
+       FROM meetings m
+       JOIN users u ON u.id = m.created_by_user_id
+       WHERE m.id = $1 AND m.company_id = $2 LIMIT 1`,
+      [meetingId, companyId]
+    );
+    if (mUser.rows[0]?.name) {
+      return { userId: mUser.rows[0].id, name: mUser.rows[0].name };
+    }
+  }
+
+  const intRes = await pool.query(
+    `SELECT token_encrypted AS "tokenEncrypted"
+     FROM integrations
+     WHERE company_id = $1
+       AND provider_key IN ('int_outlook', 'int_teams', 'int_m365')
+       AND status = 'Connected'
+       AND token_encrypted IS NOT NULL
+     ORDER BY CASE WHEN provider_key = 'int_outlook' THEN 0 WHEN provider_key = 'int_teams' THEN 1 ELSE 2 END,
+              updated_at DESC
+     LIMIT 3`,
+    [companyId]
+  );
+  for (const row of intRes.rows) {
+    const tok = decryptToken(row.tokenEncrypted);
+    if (tok?.connected_name && String(tok.connected_name).trim()) {
+      return { userId, name: String(tok.connected_name).trim() };
+    }
+  }
+
+  const adminRes = await pool.query(
+    `SELECT id, name
+     FROM users
+     WHERE company_id = $1 AND status = 'Active'
+     ORDER BY CASE WHEN role = 'Super Admin' THEN 0 WHEN role = 'Company Admin' THEN 1 ELSE 2 END,
+              created_at ASC
+     LIMIT 1`,
+    [companyId]
+  );
+  if (adminRes.rows[0]?.name) {
+    return { userId: userId || adminRes.rows[0].id, name: adminRes.rows[0].name };
+  }
+
+  return { userId, name: "METAKEET AI" };
+}
+
 export async function createOrUpdateMeetingEmailDraft({
   companyId,
   userId = null,
   meetingId,
   meetingTitle,
   summary,
-  senderName = "METAKEET AI",
+  senderName = "",
   forceUpdate = false,
   automationStatus = "awaiting_approval",
 }) {
@@ -324,6 +408,13 @@ export async function createOrUpdateMeetingEmailDraft({
     [companyId, meetingId]
   );
   if (existing.rows[0] && !forceUpdate) return false;
+
+  const sender = await resolveMeetingSenderIdentity({
+    companyId,
+    userId,
+    meetingId,
+    senderName,
+  });
 
   const partRes = await pool.query(
     `SELECT DISTINCT LOWER(TRIM(email)) AS email
@@ -365,7 +456,7 @@ export async function createOrUpdateMeetingEmailDraft({
     "Please review and confirm your action item deadlines.",
     "",
     "Regards,",
-    senderName,
+    sender.name,
   ].join("\n");
 
   if (existing.rows[0]) {
@@ -524,7 +615,7 @@ export async function processMeetingPipeline({
           meetingId,
           meetingTitle: meeting.title,
           summary: summaryRow.summary,
-          senderName: user?.name || "METAKEET AI",
+          senderName: user?.name || "",
         })
       );
       if (resolvedRecordingId) {

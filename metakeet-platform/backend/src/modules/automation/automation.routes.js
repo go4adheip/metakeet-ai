@@ -13,6 +13,7 @@ import { deliverApprovedEmailDraft } from "../../services/emailDelivery.service.
 import {
   createOrUpdateMeetingEmailDraft,
   processMeetingPipeline,
+  resolveMeetingSenderIdentity,
 } from "../../services/meetingProcessing.service.js";
 import {
   dispatchMeetingCompletedEvent,
@@ -365,7 +366,7 @@ router.post("/meetings/:meetingId/prepare-email", async (req, res, next) => {
       meetingId: mtg.id,
       meetingTitle: mtg.title,
       summary: sumRes.rows[0].summary,
-      senderName: req.user?.name || "METAKEET AI",
+      senderName: req.user?.id ? req.user.name || "" : "",
       forceUpdate: true,
       automationStatus: "awaiting_approval",
     });
@@ -974,6 +975,84 @@ router.patch("/email-drafts/:draftId/recipients", async (req, res, next) => {
     );
     if (!rows[0]) throw new HttpError(404, "Email draft not found.");
     res.json({ draft: rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/meetings/latest", async (req, res, next) => {
+  try {
+    const mtgRes = await pool.query(
+      `SELECT id, title, project, meeting_date AS "meetingDate", duration_minutes AS "durationMinutes",
+              capture_mode AS "captureMode", created_by_user_id AS "createdByUserId", created_at AS "createdAt"
+       FROM meetings
+       WHERE company_id = $1
+       ORDER BY created_at DESC LIMIT 1`,
+      [req.companyId]
+    );
+    const meeting = mtgRes.rows[0] || null;
+    if (!meeting) return res.json({ meeting: null });
+
+    const [recRes, trRes, sumRes, aiRes, draftRes, sender] = await Promise.all([
+      pool.query(
+        `SELECT id, file_name AS "fileName", storage_path AS "storagePath", mime_type AS "mimeType",
+                size_bytes AS "sizeBytes", processing_status AS "processingStatus", storage_deleted AS "storageDeleted", created_at AS "createdAt"
+         FROM recordings WHERE meeting_id = $1 AND company_id = $2 ORDER BY created_at DESC`,
+        [meeting.id, req.companyId]
+      ),
+      pool.query(
+        `SELECT id, provider, language, segments_json AS segments, full_text AS "fullText", updated_at AS "updatedAt"
+         FROM transcripts WHERE meeting_id = $1 AND company_id = $2 LIMIT 1`,
+        [meeting.id, req.companyId]
+      ),
+      pool.query(
+        `SELECT id, ai_provider AS "aiProvider", summary_json AS summary, updated_at AS "updatedAt"
+         FROM meeting_summaries WHERE meeting_id = $1 AND company_id = $2 LIMIT 1`,
+        [meeting.id, req.companyId]
+      ),
+      pool.query(
+        `SELECT id, title, assignee_name AS "assigneeName", description, deadline_at AS "deadlineAt", status
+         FROM action_items WHERE meeting_id = $1 AND company_id = $2 ORDER BY created_at ASC`,
+        [meeting.id, req.companyId]
+      ),
+      pool.query(
+        `SELECT id, subject, body, recipients_json AS recipients, status, automation_status AS "automationStatus", sent_at AS "sentAt", updated_at AS "updatedAt"
+         FROM email_drafts WHERE meeting_id = $1 AND company_id = $2 ORDER BY updated_at DESC LIMIT 1`,
+        [meeting.id, req.companyId]
+      ),
+      resolveMeetingSenderIdentity({ companyId: req.companyId, meetingId: meeting.id }),
+    ]);
+
+    res.json({
+      meeting,
+      resolvedSender: sender,
+      recordings: recRes.rows.map((r) => ({
+        ...r,
+        fileExistsOnDisk: Boolean(r.storagePath && fs.existsSync(r.storagePath)),
+      })),
+      transcript: trRes.rows[0] || null,
+      summary: sumRes.rows[0] || null,
+      actionItems: aiRes.rows,
+      emailDraft: draftRes.rows[0] || null,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/recordings/:id/download", async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, file_name AS "fileName", storage_path AS "storagePath", storage_deleted AS "storageDeleted"
+       FROM recordings WHERE id = $1 AND company_id = $2 LIMIT 1`,
+      [req.params.id, req.companyId]
+    );
+    const rec = rows[0];
+    if (!rec) throw new HttpError(404, "Recording not found.");
+    if (rec.storageDeleted || !fs.existsSync(rec.storagePath)) {
+      throw new HttpError(404, "Audio file missing or cleaned.");
+    }
+    res.download(rec.storagePath, rec.fileName);
   } catch (err) {
     next(err);
   }
