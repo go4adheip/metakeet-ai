@@ -144,6 +144,9 @@ export async function getValidTeamsToken(companyId) {
         client_id: clientId,
         client_secret: env.azureClientSecret,
         refresh_token: tokens.refresh_token,
+        scope:
+          tokens.scope ||
+          "openid profile offline_access User.Read Calendars.Read",
         grant_type: "refresh_token",
       }),
     }
@@ -158,6 +161,7 @@ export async function getValidTeamsToken(companyId) {
   }
 
   const nextTokens = {
+    ...tokens,
     ...refreshed,
     refresh_token: refreshed.refresh_token || tokens.refresh_token,
     expires_at: Date.now() + (Number(refreshed.expires_in) || 3600) * 1000,

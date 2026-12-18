@@ -25,6 +25,9 @@ async function refreshOutlookAccessToken({ companyId, integ, tokenData }) {
         client_id: cfg.clientId || env.azureClientId,
         client_secret: env.azureClientSecret,
         refresh_token: tokenData.refresh_token,
+        scope:
+          tokenData.scope ||
+          "openid profile offline_access User.Read Mail.Send Mail.ReadWrite",
         grant_type: "refresh_token",
       }),
     }
