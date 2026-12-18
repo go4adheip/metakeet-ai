@@ -1,7 +1,7 @@
 /**
  * Captures both system/Teams participant audio (via Electron WASAPI loopback
- * or browser tab/screen audio) and local microphone input, mixing them cleanly
- * into a single WebAudio MediaStream for recording and Faster-Whisper STT.
+ * or browser tab/screen audio) and local microphone input, mixing and leveling
+ * them cleanly into a WebAudio MediaStream for recording and Faster-Whisper STT.
  */
 export async function createMixedParticipantAudioStream({
   includeVideo = false,
@@ -20,6 +20,7 @@ export async function createMixedParticipantAudioStream({
       echoCancellation: true,
       noiseSuppression: true,
       autoGainControl: true,
+      channelCount: 1,
     },
   });
 
@@ -36,19 +37,32 @@ export async function createMixedParticipantAudioStream({
       await audioCtx.resume().catch(() => {});
     }
     const destination = audioCtx.createMediaStreamDestination();
+    const compressor = audioCtx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-24, audioCtx.currentTime);
+    compressor.knee.setValueAtTime(18, audioCtx.currentTime);
+    compressor.ratio.setValueAtTime(4, audioCtx.currentTime);
+    compressor.attack.setValueAtTime(0.003, audioCtx.currentTime);
+    compressor.release.setValueAtTime(0.25, audioCtx.currentTime);
+    compressor.connect(destination);
 
     if (displayAudioTracks.length > 0) {
+      const sysGain = audioCtx.createGain();
+      sysGain.gain.setValueAtTime(1.0, audioCtx.currentTime);
       const sysSource = audioCtx.createMediaStreamSource(
         new MediaStream(displayAudioTracks)
       );
-      sysSource.connect(destination);
+      sysSource.connect(sysGain);
+      sysGain.connect(compressor);
     }
 
     if (micAudioTracks.length > 0) {
+      const micGain = audioCtx.createGain();
+      micGain.gain.setValueAtTime(1.6, audioCtx.currentTime);
       const micSource = audioCtx.createMediaStreamSource(
         new MediaStream(micAudioTracks)
       );
-      micSource.connect(destination);
+      micSource.connect(micGain);
+      micGain.connect(compressor);
     }
 
     mixedAudioTracks = destination.stream.getAudioTracks();
@@ -80,4 +94,55 @@ export async function createMixedParticipantAudioStream({
     hasMicrophoneAudio: micAudioTracks.length > 0,
     stopAll,
   };
+}
+
+/**
+ * Downsamples Float32 PCM frames to 16 kHz mono 16-bit WAV Blob for clean Whisper decoding.
+ */
+export function encodePcmChunksToWav16k(chunks, sourceSampleRate) {
+  let totalSamples = 0;
+  for (const c of chunks) totalSamples += c.length;
+  if (totalSamples === 0) return null;
+
+  const targetRate = 16000;
+  const ratio = sourceSampleRate / targetRate;
+  const outLength = Math.max(1, Math.floor(totalSamples / ratio));
+  const merged = new Float32Array(totalSamples);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.length;
+  }
+
+  const buffer = new ArrayBuffer(44 + outLength * 2);
+  const view = new DataView(buffer);
+  const writeStr = (pos, s) => {
+    for (let i = 0; i < s.length; i += 1) view.setUint8(pos + i, s.charCodeAt(i));
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + outLength * 2, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, targetRate, true);
+  view.setUint32(28, targetRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, outLength * 2, true);
+
+  let pos = 44;
+  for (let i = 0; i < outLength; i += 1) {
+    const startIdx = Math.floor(i * ratio);
+    const endIdx = Math.min(totalSamples, Math.max(startIdx + 1, Math.floor((i + 1) * ratio)));
+    let acc = 0;
+    for (let j = startIdx; j < endIdx; j += 1) acc += merged[j];
+    const sample = Math.max(-1, Math.min(1, acc / (endIdx - startIdx)));
+    view.setInt16(pos, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+    pos += 2;
+  }
+
+  return new Blob([buffer], { type: "audio/wav" });
 }

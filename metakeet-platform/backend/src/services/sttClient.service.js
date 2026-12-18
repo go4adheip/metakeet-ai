@@ -22,17 +22,15 @@ export async function buildCompanyVocabularyPrompt(companyId, userHints = "") {
     terms = [];
   }
 
-  const parts = [
-    "Clear, accurately punctuated workplace speech and meeting transcription.",
-  ];
-  if (terms.length > 0) {
-    parts.push(`Names and departments: ${[...new Set(terms)].join(", ")}.`);
-  }
+  const termsSet = new Set(terms.map((t) => String(t).trim()).filter(Boolean));
   const cleanHints = String(userHints || "").trim();
   if (cleanHints) {
-    parts.push(`Vocabulary: ${cleanHints}.`);
+    for (const h of cleanHints.split(",")) {
+      const clean = h.trim();
+      if (clean) termsSet.add(clean);
+    }
   }
-  return parts.join(" ");
+  return [...termsSet].join(", ");
 }
 
 /**

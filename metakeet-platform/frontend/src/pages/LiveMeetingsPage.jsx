@@ -17,7 +17,10 @@ import {
 } from "lucide-react";
 import { platformApi } from "../services/api";
 import { usePlatform } from "../context/platformStore";
-import { createMixedParticipantAudioStream } from "../services/desktopAudioCapture";
+import {
+  createMixedParticipantAudioStream,
+  encodePcmChunksToWav16k,
+} from "../services/desktopAudioCapture";
 import { StatusBadge } from "../components/ui/Common";
 
 export function LiveMeetingsPage() {
@@ -53,8 +56,11 @@ export function LiveMeetingsPage() {
   const recorderRef = useRef(null);
   const streamRef = useRef(null);
   const cleanupStreamRef = useRef(null);
-  const liveChunkTimerRef = useRef(null);
-  const liveChunkRecorderRef = useRef(null);
+  const liveAudioCtxRef = useRef(null);
+  const liveProcessorRef = useRef(null);
+  const liveSourceRef = useRef(null);
+  const liveSilentGainRef = useRef(null);
+  const liveFlushRef = useRef(null);
   const liveActiveRef = useRef(false);
   const chunksRef = useRef([]);
   const timerRef = useRef(null);
@@ -139,21 +145,36 @@ export function LiveMeetingsPage() {
 
   const stopLiveTranscriptionLoop = () => {
     liveActiveRef.current = false;
-    if (liveChunkTimerRef.current) {
-      clearTimeout(liveChunkTimerRef.current);
-      liveChunkTimerRef.current = null;
-    }
-    if (
-      liveChunkRecorderRef.current &&
-      liveChunkRecorderRef.current.state !== "inactive"
-    ) {
+    if (liveFlushRef.current) {
       try {
-        liveChunkRecorderRef.current.stop();
+        liveFlushRef.current(true);
       } catch {
-        // ignore stop errors
+        // ignore final flush errors
       }
+      liveFlushRef.current = null;
     }
-    liveChunkRecorderRef.current = null;
+    try {
+      liveProcessorRef.current?.disconnect();
+    } catch {
+      // ignore disconnect errors
+    }
+    try {
+      liveSourceRef.current?.disconnect();
+    } catch {
+      // ignore disconnect errors
+    }
+    try {
+      liveSilentGainRef.current?.disconnect();
+    } catch {
+      // ignore disconnect errors
+    }
+    liveProcessorRef.current = null;
+    liveSourceRef.current = null;
+    liveSilentGainRef.current = null;
+    if (liveAudioCtxRef.current && liveAudioCtxRef.current.state !== "closed") {
+      liveAudioCtxRef.current.close().catch(() => {});
+    }
+    liveAudioCtxRef.current = null;
   };
 
   const runLiveAudioWindow = (sourceStream) => {
@@ -161,69 +182,105 @@ export function LiveMeetingsPage() {
     const audioTracks = sourceStream.getAudioTracks();
     if (!audioTracks.length) return;
 
-    const clonedTracks = audioTracks.map((t) => t.clone());
-    const windowStream = new MediaStream(clonedTracks);
-    const windowChunks = [];
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
 
-    let snippetRec;
-    try {
-      snippetRec = new MediaRecorder(windowStream);
-    } catch {
-      clonedTracks.forEach((t) => t.stop());
-      return;
+    const ctx = new AudioCtx();
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
     }
+    liveAudioCtxRef.current = ctx;
 
-    liveChunkRecorderRef.current = snippetRec;
-    snippetRec.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) windowChunks.push(ev.data);
-    };
+    const audioStream = new MediaStream(audioTracks);
+    const source = ctx.createMediaStreamSource(audioStream);
+    const processor = ctx.createScriptProcessor(4096, 1, 1);
+    const silentGain = ctx.createGain();
+    silentGain.gain.setValueAtTime(0, ctx.currentTime);
 
-    snippetRec.onstop = async () => {
-      clonedTracks.forEach((t) => t.stop());
-      const blob = new Blob(windowChunks, {
-        type: snippetRec.mimeType || "audio/webm",
-      });
-      if (blob.size > 1024) {
-        setLiveTranscribing(true);
-        try {
-          const form = new FormData();
-          form.append("audio", blob, `live-chunk-${Date.now()}.webm`);
-          form.append("language", "en-IN");
-          const res = await platformApi.transcribeAudioFile(form);
-          const clean = String(res?.text || "").trim();
-          if (clean) {
-            const stamp = new Date().toLocaleTimeString([], {
-              hour: "2-digit",
-              minute: "2-digit",
-              second: "2-digit",
-            });
-            setLiveSegments((prev) => [
-              ...prev,
-              {
-                id: `live_${Date.now()}`,
-                time: stamp,
-                speaker: "Speaker",
-                text: clean,
-              },
-            ]);
-          }
-        } catch {
-          // Non-fatal: full master recording is still preserved for post-call STT
-        } finally {
-          setLiveTranscribing(false);
+    liveSourceRef.current = source;
+    liveProcessorRef.current = processor;
+    liveSilentGainRef.current = silentGain;
+
+    let pcmChunks = [];
+    let chunkStartedAt = Date.now();
+    let lastVoiceAt = 0;
+    let peakRms = 0;
+    let inFlight = false;
+
+    const flushChunk = async (force = false) => {
+      if (pcmChunks.length === 0) return;
+      const chunksToSend = pcmChunks;
+      const chunkPeak = peakRms;
+      pcmChunks = [];
+      peakRms = 0;
+      chunkStartedAt = Date.now();
+
+      // Skip silence/room hum so Whisper never hallucinates on silent buffers
+      if (chunkPeak < 0.008) return;
+      if (inFlight && !force) return;
+
+      const wavBlob = encodePcmChunksToWav16k(chunksToSend, ctx.sampleRate);
+      if (!wavBlob || wavBlob.size <= 4400) return;
+
+      inFlight = true;
+      setLiveTranscribing(true);
+      try {
+        const form = new FormData();
+        form.append("audio", wavBlob, `live-chunk-${Date.now()}.wav`);
+        form.append("language", "en-IN");
+        const res = await platformApi.transcribeAudioFile(form);
+        const clean = String(res?.text || "").trim();
+        if (clean) {
+          const stamp = new Date().toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          });
+          setLiveSegments((prev) => [
+            ...prev,
+            {
+              id: `live_${Date.now()}`,
+              time: stamp,
+              speaker: "Speaker",
+              text: clean,
+            },
+          ]);
         }
-      }
-      if (liveActiveRef.current) {
-        runLiveAudioWindow(sourceStream);
+      } catch {
+        // Non-fatal: full master recording is still preserved for post-call STT
+      } finally {
+        inFlight = false;
+        setLiveTranscribing(false);
       }
     };
 
-    snippetRec.start();
-    liveChunkTimerRef.current = setTimeout(() => {
-      if (snippetRec.state === "recording") {
-        snippetRec.stop();
+    liveFlushRef.current = flushChunk;
+
+    processor.onaudioprocess = (ev) => {
+      if (!liveActiveRef.current) return;
+      const input = ev.inputBuffer.getChannelData(0);
+      let sumSq = 0;
+      for (let i = 0; i < input.length; i += 1) {
+        sumSq += input[i] * input[i];
       }
-    }, 9000);
+      const rms = Math.sqrt(sumSq / input.length);
+      const now = Date.now();
+      if (rms >= 0.008) {
+        lastVoiceAt = now;
+      }
+      if (rms > peakRms) peakRms = rms;
+      pcmChunks.push(new Float32Array(input));
+
+      const elapsed = now - chunkStartedAt;
+      const pauseDuration = lastVoiceAt > 0 ? now - lastVoiceAt : 0;
+      if ((elapsed >= 4500 && pauseDuration >= 500) || elapsed >= 10000) {
+        flushChunk(false);
+      }
+    };
+
+    source.connect(processor);
+    processor.connect(silentGain);
+    silentGain.connect(ctx.destination);
   };
 
   const startCapture = async (options = {}) => {
@@ -265,12 +322,27 @@ export function LiveMeetingsPage() {
           setFeedback("Capturing system/Teams audio (no local microphone track detected).");
         }
       } else {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+        });
       }
 
       streamRef.current = stream;
       cleanupStreamRef.current = stopCleanup;
-      const recorder = new MediaRecorder(stream);
+      const preferredMime =
+        typeof MediaRecorder !== "undefined" &&
+        MediaRecorder.isTypeSupported?.("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : undefined;
+      const recorder = new MediaRecorder(stream, {
+        ...(preferredMime ? { mimeType: preferredMime } : {}),
+        audioBitsPerSecond: 128000,
+      });
       recorderRef.current = recorder;
 
       recorder.ondataavailable = (e) => {
@@ -871,8 +943,8 @@ export function LiveMeetingsPage() {
               <div>
                 <h3>Live Meeting Transcription (Faster-Whisper)</h3>
                 <p>
-                  Streaming 9-second audio windows without interrupting Microsoft
-                  Teams; full recording is processed for MOM on stop.
+                  Pause-aware 16 kHz PCM speech streaming with silence gating; full
+                  high-bitrate recording is processed for MOM on stop.
                 </p>
               </div>
               <StatusBadge

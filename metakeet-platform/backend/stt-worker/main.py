@@ -4,6 +4,8 @@ import hmac
 import io
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 from typing import Optional
@@ -13,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from faster_whisper import WhisperModel
 from starlette.concurrency import run_in_threadpool
 
-MODEL_SIZE = os.getenv("WHISPER_MODEL_SIZE", "tiny").strip() or "tiny"
+MODEL_SIZE = os.getenv("WHISPER_MODEL_SIZE", "base").strip() or "base"
 FALLBACK_MODEL_SIZE = os.getenv("WHISPER_FALLBACK_MODEL_SIZE", "tiny").strip() or "tiny"
 DEVICE = os.getenv("WHISPER_DEVICE", "cpu").strip() or "cpu"
 COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8").strip() or "int8"
@@ -112,27 +114,72 @@ def clean_segment_text(text: str) -> str:
     return cleaned
 
 
-def _run_whisper_transcription(tmp_path: str, lang_code: str, initial_prompt: str):
+def _normalize_audio_for_whisper(src_path: str):
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return src_path, False
+
+    norm = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
+    norm_path = norm.name
+    norm.close()
+    try:
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                src_path,
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-af",
+                "highpass=f=80,dynaudnorm=f=150:g=15",
+                "-f",
+                "wav",
+                norm_path,
+            ],
+            capture_output=True,
+            timeout=60,
+        )
+        if proc.returncode == 0 and os.path.exists(norm_path) and os.path.getsize(norm_path) > 44:
+            return norm_path, True
+    except Exception:
+        pass
+    if os.path.exists(norm_path):
+        try:
+            os.remove(norm_path)
+        except OSError:
+            pass
+    return src_path, False
+
+
+def _run_whisper_transcription(tmp_path: str, lang_code: str, hotword_terms: str):
     model = get_model()
+    audio_path, cleanup_norm = _normalize_audio_for_whisper(tmp_path)
+    clean_hotwords = re.sub(r"\s+", " ", hotword_terms or "").strip()[:300] or None
     segments_iter, info = model.transcribe(
-        tmp_path,
-        language=lang_code,
+        audio_path,
+        language=None if lang_code == "auto" else lang_code,
         beam_size=5,
         best_of=5,
         temperature=0.0,
         condition_on_previous_text=False,
-        initial_prompt=initial_prompt,
+        initial_prompt=None,
+        hotwords=clean_hotwords,
         vad_filter=True,
         vad_parameters={
-            "min_silence_duration_ms": 400,
-            "speech_pad_ms": 200,
-            "threshold": 0.45,
+            "min_silence_duration_ms": 500,
+            "speech_pad_ms": 250,
+            "threshold": 0.55,
         },
+        hallucination_silence_threshold=1.5,
         repetition_penalty=1.15,
         no_repeat_ngram_size=3,
-        no_speech_threshold=0.55,
-        log_prob_threshold=-1.0,
-        compression_ratio_threshold=2.2,
+        no_speech_threshold=0.5,
+        log_prob_threshold=-0.85,
+        compression_ratio_threshold=2.0,
     )
 
     segments = []
@@ -141,7 +188,9 @@ def _run_whisper_transcription(tmp_path: str, lang_code: str, initial_prompt: st
 
     try:
         for seg in segments_iter:
-            if getattr(seg, "no_speech_prob", 0.0) > 0.75:
+            if getattr(seg, "no_speech_prob", 0.0) > 0.55:
+                continue
+            if getattr(seg, "avg_logprob", 0.0) < -0.9:
                 continue
             text = clean_segment_text(seg.text)
             if not text:
@@ -171,6 +220,11 @@ def _run_whisper_transcription(tmp_path: str, lang_code: str, initial_prompt: st
         }
     finally:
         del segments_iter, info
+        if cleanup_norm and os.path.exists(audio_path):
+            try:
+                os.remove(audio_path)
+            except OSError:
+                pass
         gc.collect()
 
 
@@ -343,16 +397,12 @@ async def transcribe(
     finally:
         await file.close()
 
-    initial_prompt = (
-        prompt.strip()
-        if prompt and prompt.strip()
-        else "Clear, accurately punctuated workplace speech and meeting transcription."
-    )
+    hotword_terms = prompt.strip() if prompt and prompt.strip() else ""
     lang_code = (language or "en").split("-")[0].strip() or "en"
 
     try:
         return await run_in_threadpool(
-            _run_whisper_transcription, tmp_path, lang_code, initial_prompt
+            _run_whisper_transcription, tmp_path, lang_code, hotword_terms
         )
     except HTTPException:
         raise
