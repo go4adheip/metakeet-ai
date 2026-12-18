@@ -105,10 +105,9 @@ router.post("/transcribe", upload.single("audio"), async (req, res, next) => {
     }
 
     const userHints = String(req.body?.prompt || req.body?.vocabulary || "").trim();
-    const bytes = await fs.promises.readFile(req.file.path);
     const data = await requestFasterWhisperTranscription({
       companyId: req.companyId,
-      bytes,
+      filePath: req.file.path,
       mimeType: req.file.mimetype || "audio/webm",
       fileName: req.file.originalname || "audio.webm",
       language: req.body?.language || "en",

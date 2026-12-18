@@ -1,4 +1,7 @@
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "../src/app.js";
@@ -28,6 +31,14 @@ import {
   filterUpcomingMeetings,
   notifyMomReadyWebhook,
 } from "../src/modules/automation/automation.routes.js";
+import {
+  signAutomationPayload,
+  verifyAutomationSignature,
+} from "../src/services/automationWebhook.service.js";
+import {
+  resolveFifoLimit,
+  selectFifoEvictionCandidates,
+} from "../src/services/recordingCleanup.service.js";
 
 let server;
 let baseUrl;
@@ -590,5 +601,92 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
     );
     assert.equal(missingToken.status, "OAuth Authorization Required");
     assert.equal(missingToken.connected, false);
+  });
+
+  it("signs and verifies HMAC-SHA256 webhooks and protects reminder/email automation routes", async () => {
+    const raw = JSON.stringify({ event: "meeting.completed", meetingId: "m1" });
+    const sig = signAutomationPayload(raw, "test-webhook-secret");
+    assert.equal(sig.startsWith("sha256="), true);
+    assert.equal(verifyAutomationSignature(raw, sig, "test-webhook-secret"), true);
+    assert.equal(
+      verifyAutomationSignature(`${raw}tamper`, sig, "test-webhook-secret"),
+      false
+    );
+    assert.equal(verifyAutomationSignature(raw, sig, "wrong-secret"), false);
+
+    for (const [method, endpoint] of [
+      ["GET", "/api/automation/reminders/due"],
+      ["GET", "/api/automation/events/failed"],
+      ["POST", "/api/automation/events/retry"],
+      ["POST", "/api/automation/email-drafts/00000000-0000-0000-0000-000000000001/approve"],
+      ["POST", "/api/automation/email-drafts/00000000-0000-0000-0000-000000000001/send"],
+    ]) {
+      const r = await fetch(`${baseUrl}${endpoint}`, { method });
+      assert.equal(r.status, 401, `Expected 401 on ${method} ${endpoint}`);
+    }
+  });
+
+  it("enforces FIFO recording cleanup order, configurable limit, and protects in-flight or failed audio", () => {
+    assert.equal(resolveFifoLimit(null), env.maxStoredRecordings);
+    assert.equal(resolveFifoLimit({ maxStoredRecordings: 6 }), 6);
+    assert.equal(resolveFifoLimit({ maxStoredRecordings: 0 }), env.maxStoredRecordings);
+
+    const recordings = [
+      { id: "r1", meetingId: "m1", processingStatus: "processed", hasTranscript: true, storageDeleted: false, createdAt: "2026-12-18T01:00:00Z" },
+      { id: "r2", meetingId: "m2", processingStatus: "transcribed", hasTranscript: true, storageDeleted: false, createdAt: "2026-12-18T02:00:00Z" },
+      { id: "r_failed", meetingId: "m_fail", processingStatus: "failed", hasTranscript: false, storageDeleted: false, createdAt: "2026-12-18T00:30:00Z" },
+      { id: "r_proc", meetingId: "m_proc", processingStatus: "processing", hasTranscript: false, storageDeleted: false, createdAt: "2026-12-18T00:45:00Z" },
+      { id: "r_retry", meetingId: "m_retry", processingStatus: "retry_pending", hasTranscript: true, storageDeleted: false, createdAt: "2026-12-18T00:50:00Z" },
+      { id: "r3", meetingId: "m3", processingStatus: "processed", hasTranscript: true, storageDeleted: false, createdAt: "2026-12-18T03:00:00Z" },
+      { id: "r4", meetingId: "m4", processingStatus: "processed", hasTranscript: true, storageDeleted: false, createdAt: "2026-12-18T04:00:00Z" },
+      { id: "r5", meetingId: "m5", processingStatus: "processed", hasTranscript: true, storageDeleted: false, createdAt: "2026-12-18T05:00:00Z" },
+      { id: "r6", meetingId: "m6", processingStatus: "processed", hasTranscript: true, storageDeleted: false, createdAt: "2026-12-18T06:00:00Z" },
+    ];
+
+    const evicted = selectFifoEvictionCandidates(recordings, 4);
+    assert.deepEqual(
+      evicted.map((r) => r.id),
+      ["r1", "r2"]
+    );
+  });
+
+  it("streams audio files from disk via filePath without requiring pre-buffered bytes", async () => {
+    const tmpAudio = path.join(os.tmpdir(), `metakeet-stream-test-${Date.now()}.wav`);
+    fs.writeFileSync(tmpAudio, Buffer.from("RIFF0000WAVEfmt test-stream-payload"));
+
+    let receivedSize = 0;
+    const mockStt = http.createServer((req, res) => {
+      if (req.url === "/v1/audio/transcriptions" && req.method === "POST") {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          const body = Buffer.concat(chunks).toString("utf8");
+          receivedSize = body.length;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ text: "stream ok", segments: [] }));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const prevUrl = env.sttApiUrl;
+    try {
+      await new Promise((resolve) => mockStt.listen(0, "127.0.0.1", resolve));
+      env.sttApiUrl = `http://127.0.0.1:${mockStt.address().port}`;
+      const out = await requestFasterWhisperTranscription({
+        companyId: "00000000-0000-0000-0000-000000000001",
+        filePath: tmpAudio,
+        fileName: "sample.wav",
+        mimeType: "audio/wav",
+      });
+      assert.equal(out.text, "stream ok");
+      assert.ok(receivedSize > 20);
+    } finally {
+      env.sttApiUrl = prevUrl;
+      await new Promise((resolve) => mockStt.close(resolve));
+      fs.rmSync(tmpAudio, { force: true });
+    }
   });
 });

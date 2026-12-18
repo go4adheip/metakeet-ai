@@ -1,6 +1,7 @@
 import { createApp } from "./app.js";
 import { env } from "./config/env.js";
 import { verifyDatabaseConnection } from "./db/pool.js";
+import { runStartupRecordingCleanup } from "./services/recordingCleanup.service.js";
 
 const app = createApp();
 
@@ -12,4 +13,9 @@ app.listen(env.port, env.host, async () => {
       ? `PostgreSQL connected (server time: ${db.serverTime})`
       : `PostgreSQL NOT connected: ${db.error}`
   );
+  if (db.connected) {
+    setImmediate(() => {
+      runStartupRecordingCleanup();
+    });
+  }
 });

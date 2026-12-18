@@ -5,6 +5,7 @@ import { pool } from "../../db/pool.js";
 import { authenticate, requireRole } from "../../middleware/auth.js";
 import { HttpError } from "../../middleware/errorHandler.js";
 import { writeAuditLog } from "../../services/audit.js";
+import { scheduleFifoCleanup } from "../../services/recordingCleanup.service.js";
 import {
   buildFreeUnlimitedSubscription,
   withCompanySubscription,
@@ -19,6 +20,7 @@ const companyPatchSchema = z.object({
   industry: z.string().max(100).optional(),
   microsoftTenantId: z.string().max(120).optional(),
   retentionDays: z.number().int().min(7).max(3650).optional(),
+  maxStoredRecordings: z.number().int().min(1).max(1000).optional(),
   settings: z.record(z.any()).optional(),
 });
 
@@ -85,6 +87,20 @@ router.patch(
       const cur = curRes.rows[0];
       if (!cur) throw new HttpError(404, "Company not found.");
 
+      const nextSettings = {
+        ...(cur.settings_json || {}),
+        ...(patch.settings || {}),
+      };
+      if (patch.maxStoredRecordings != null) {
+        nextSettings.maxStoredRecordings = patch.maxStoredRecordings;
+      } else if (nextSettings.maxStoredRecordings != null) {
+        const parsedLimit = Number(nextSettings.maxStoredRecordings);
+        if (!Number.isFinite(parsedLimit) || parsedLimit < 1) {
+          throw new HttpError(400, "maxStoredRecordings must be at least 1.");
+        }
+        nextSettings.maxStoredRecordings = Math.min(1000, Math.floor(parsedLimit));
+      }
+
       const { rows } = await pool.query(
         `UPDATE companies
          SET name = $2, domain = $3, industry = $4, microsoft_tenant_id = $5,
@@ -99,9 +115,11 @@ router.patch(
           patch.industry ?? cur.industry,
           patch.microsoftTenantId ?? cur.microsoft_tenant_id,
           patch.retentionDays ?? cur.retention_days,
-          JSON.stringify(patch.settings ?? cur.settings_json),
+          JSON.stringify(nextSettings),
         ]
       );
+
+      scheduleFifoCleanup(req.companyId);
 
       await writeAuditLog({
         companyId: req.companyId,

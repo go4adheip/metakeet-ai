@@ -139,6 +139,22 @@ export function SettingsPage() {
                 onChange={(e) => setRetentionDays(e.target.value)}
               />
             </label>
+
+            <label>
+              <span>Max Stored Audio Recordings (FIFO)</span>
+              <input
+                type="number"
+                min={1}
+                max={1000}
+                value={settings.maxStoredRecordings ?? 4}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    maxStoredRecordings: Math.max(1, Number(e.target.value) || 4),
+                  })
+                }
+              />
+            </label>
           </div>
 
           <label className="consent-checkbox-row">

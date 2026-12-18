@@ -1,47 +1,15 @@
 # METAKEET AI — Free Self-Hosted n8n Community Edition Automation
 
-## Architecture
+## Workflows Included
 
-```
-Microsoft 365 Calendar (Graph API)
-  → n8n Community Edition (http://localhost:5678, polling every 1 min)
-  → METAKEET Backend (/api/automation/upcoming-meetings & /api/automation/triggers)
-  → Windows Desktop Companion (Electron app on http://127.0.0.1:5714)
-  → User clicks "Authorize: Open Teams & Monitor Call" (no silent auto-join)
-  → Windows Microsoft Teams Desktop opens (msteams: URI)
-  → Desktop Companion detects active call window
-  → All-Participant Audio Capture (Windows WASAPI loopback + Microphone)
-  → Faster-Whisper STT + Ollama Qwen MOM + Action Items
-  → n8n Webhook (/webhook/metakeet-mom-ready)
-```
+1. [A-meeting-completed-trigger.workflow.json](./A-meeting-completed-trigger.workflow.json) — Receives HMAC-signed `meeting.completed` events from METAKEET AI only after both transcript and MOM summary exist.
+2. [B-mom-followup-email-preparation.workflow.json](./B-mom-followup-email-preparation.workflow.json) — Prepares/updates the structured MOM follow-up email draft in METAKEET AI (`Pending Approval`) with participants, key points, decisions, owners, and deadlines.
+3. [C-email-approval-and-sending.workflow.json](./C-email-approval-and-sending.workflow.json) — Enforces explicit human approval (`explicitApproval: true`) before calling `POST /api/automation/email-drafts/:draftId/approve` and `POST /api/automation/email-drafts/:draftId/send` (via connected Outlook or Gmail OAuth).
+4. [D-action-item-deadline-reminders.workflow.json](./D-action-item-deadline-reminders.workflow.json) — Hourly schedule checking `GET /api/automation/reminders/due`, promoting overdue tasks, deduplicating per day, and recording reminder status via `POST /api/automation/reminders/:actionItemId/record`.
+5. [E-failed-automation-retry-error-handling.workflow.json](./E-failed-automation-retry-error-handling.workflow.json) — Retries queued failed/retrying webhook events (`GET /api/automation/events/failed` → `POST /api/automation/events/retry`) and captures n8n workflow errors.
+6. [metakeet-teams-automation.workflow.json](./metakeet-teams-automation.workflow.json) — Polls upcoming Microsoft Teams calendar meetings and wakes the Windows Desktop Companion (`http://127.0.0.1:5714/api/meeting-trigger`).
 
-## 1. Backend Environment Variables
+## Free LLM Requirement (`LLM_API_URL`)
 
-Set in `metakeet-platform/backend/.env` (and Render `metakeet-platform-api` once ready):
-
-- `AUTOMATION_API_KEY` — Generate a strong random secret (shared with n8n `METAKEET_AUTOMATION_API_KEY`)
-- `N8N_MOM_WEBHOOK_URL` — e.g. `http://localhost:5678/webhook/metakeet-mom-ready` (if n8n runs alongside backend, or your tunnel URL if backend is on Render)
-
-## 2. Start Self-Hosted n8n Community Edition (No n8n Cloud Needed)
-
-```powershell
-$env:METAKEET_API_URL="https://metakeet-platform-api-un0g.onrender.com" # or http://127.0.0.1:5060 locally
-$env:METAKEET_AUTOMATION_API_KEY="<your-AUTOMATION_API_KEY>"
-npx n8n
-```
-
-Open `http://localhost:5678`, import [metakeet-teams-automation.workflow.json](./metakeet-teams-automation.workflow.json), and activate the workflow.
-
-## 3. Start METAKEET Windows Desktop Companion
-
-```powershell
-cd metakeet-platform/frontend
-npm run desktop
-```
-
-This starts Vite + Electron with:
-- Global dictation shortcut (`Ctrl+Shift+Space`)
-- Local companion HTTP trigger receiver (`http://127.0.0.1:5714/api/meeting-trigger`)
-- `msteams:` desktop protocol launcher
-- Non-intrusive Windows Teams call state monitor
-- Windows WASAPI system audio loopback capture for all Teams participants
+Faster-Whisper only generates speech transcripts; MOMs and action items require an OpenAI-compatible LLM endpoint (`LLM_API_URL`).
+At zero cost (no paid APIs), run local Ollama (`qwen2.5:3b` at `http://127.0.0.1:11434/v1`) and expose it to Render with a free Cloudflare Tunnel (`cloudflared tunnel --url http://127.0.0.1:11434`).

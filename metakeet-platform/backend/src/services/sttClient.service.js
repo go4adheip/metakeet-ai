@@ -1,3 +1,4 @@
+import { openAsBlob } from "node:fs";
 import { env } from "../config/env.js";
 import { pool } from "../db/pool.js";
 import { HttpError } from "../middleware/errorHandler.js";
@@ -81,7 +82,8 @@ export async function checkSttWorkerHealth(timeoutMs = env.sttHealthTimeoutMs) {
  */
 export async function requestFasterWhisperTranscription({
   companyId,
-  bytes,
+  filePath = null,
+  bytes = null,
   mimeType = "audio/webm",
   fileName = "audio.webm",
   language = "en",
@@ -96,11 +98,11 @@ export async function requestFasterWhisperTranscription({
 
   const prompt = await buildCompanyVocabularyPrompt(companyId, userHints);
   const form = new FormData();
-  form.append(
-    "file",
-    new Blob([bytes], { type: mimeType || "audio/webm" }),
-    fileName || "audio.webm"
-  );
+  const contentType = mimeType || "audio/webm";
+  const filePart = filePath
+    ? await openAsBlob(filePath, { type: contentType })
+    : new Blob([bytes || new Uint8Array()], { type: contentType });
+  form.append("file", filePart, fileName || "audio.webm");
   form.append("language", String(language || "en").split("-")[0] || "en");
   form.append("prompt", prompt);
 

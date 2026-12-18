@@ -1,0 +1,109 @@
+{
+  "name": "D. METAKEET AI — Action Item Deadline Reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours", "hoursInterval": 1 }]
+        }
+      },
+      "id": "d-schedule-1",
+      "name": "Every 1 Hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [200, 260]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.METAKEET_API_URL}}/api/automation/reminders/due?horizonHours=24",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{$env.METAKEET_AUTOMATION_API_KEY}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d-fetch-due-2",
+      "name": "Fetch Due & Overdue Action Items",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 260]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "cond-due",
+              "leftValue": "={{$json.totalDue}}",
+              "rightValue": 0,
+              "operator": { "type": "number", "operation": "gt" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "d-if-due-3",
+      "name": "Any Reminders Due?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 260]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "items",
+        "options": {}
+      },
+      "id": "d-split-4",
+      "name": "Split Due Action Items",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [920, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.METAKEET_API_URL}}/api/automation/reminders/{{$json.id}}/record",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{$env.METAKEET_AUTOMATION_API_KEY}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ reminderType: $json.reminderType, status: 'sent', channel: 'n8n', dedupeKey: $json.dedupeKey }) }}",
+        "options": {}
+      },
+      "id": "d-record-5",
+      "name": "Record Reminder & Update Task Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1160, 200]
+    }
+  ],
+  "connections": {
+    "Every 1 Hour": {
+      "main": [[{ "node": "Fetch Due & Overdue Action Items", "type": "main", "index": 0 }]]
+    },
+    "Fetch Due & Overdue Action Items": {
+      "main": [[{ "node": "Any Reminders Due?", "type": "main", "index": 0 }]]
+    },
+    "Any Reminders Due?": {
+      "main": [[{ "node": "Split Due Action Items", "type": "main", "index": 0 }]]
+    },
+    "Split Due Action Items": {
+      "main": [[{ "node": "Record Reminder & Update Task Status", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": true,
+  "settings": { "executionOrder": "v1", "errorWorkflow": "2bWxlX1X4LOH5VIn" }
+}

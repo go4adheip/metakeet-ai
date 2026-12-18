@@ -6,6 +6,12 @@ import { pool } from "../../db/pool.js";
 import { authenticate } from "../../middleware/auth.js";
 import { HttpError } from "../../middleware/errorHandler.js";
 import { writeAuditLog } from "../../services/audit.js";
+import { deliverApprovedEmailDraft } from "../../services/emailDelivery.service.js";
+import { createOrUpdateMeetingEmailDraft } from "../../services/meetingProcessing.service.js";
+import {
+  dispatchMeetingCompletedEvent,
+  retryPendingWebhookEvents,
+} from "../../services/automationWebhook.service.js";
 import {
   fetchTeamsCalendarMeetings,
   getValidTeamsToken,
@@ -27,6 +33,29 @@ const triggerCreateSchema = z.object({
 const triggerStatusSchema = z.object({
   status: z.enum(["pending", "prompted", "accepted", "recording", "completed", "dismissed"]),
   meetingId: z.string().uuid().optional().nullable(),
+});
+
+const approveEmailSchema = z.object({
+  explicitApproval: z.literal(true),
+  provider: z.enum(["Outlook", "Gmail"]).optional(),
+});
+
+const sendEmailSchema = z.object({
+  explicitApproval: z.literal(true),
+  provider: z.enum(["Outlook", "Gmail"]).default("Outlook"),
+});
+
+const emailAutomationStatusSchema = z.object({
+  automationStatus: z.string().min(1).max(80),
+  status: z.string().min(1).max(80).optional(),
+});
+
+const recordReminderSchema = z.object({
+  reminderType: z.enum(["upcoming_due", "due_today", "overdue"]),
+  status: z.enum(["scheduled", "sent", "skipped", "failed"]).default("sent"),
+  channel: z.string().max(60).default("n8n"),
+  dedupeKey: z.string().max(240).optional(),
+  lastError: z.string().max(1000).optional(),
 });
 
 function timingSafeMatch(a = "", b = "") {
@@ -62,11 +91,12 @@ export function filterUpcomingMeetings(
 }
 
 /**
- * Sends a non-blocking MOM/summary completion event to a self-hosted n8n webhook
- * when N8N_MOM_WEBHOOK_URL is configured.
+ * Legacy-compatible single-event MOM webhook helper used by tests & workflows.
  */
 export async function notifyMomReadyWebhook(payload) {
-  if (!env.n8nMomWebhookUrl) return { sent: false, reason: "N8N_MOM_WEBHOOK_URL not configured" };
+  if (!env.n8nMomWebhookUrl) {
+    return { sent: false, reason: "N8N_MOM_WEBHOOK_URL not configured" };
+  }
   try {
     const res = await fetch(env.n8nMomWebhookUrl, {
       method: "POST",
@@ -264,6 +294,339 @@ router.patch("/triggers/:id/status", async (req, res, next) => {
     });
 
     res.json({ trigger: rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Workflow A/B: Manual or n8n-triggered meeting completion + MOM email draft preparation
+router.post("/meetings/:meetingId/dispatch-completed", async (req, res, next) => {
+  try {
+    const result = await dispatchMeetingCompletedEvent({
+      companyId: req.companyId,
+      meetingId: req.params.meetingId,
+      userId: req.user?.id || null,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/meetings/:meetingId/prepare-email", async (req, res, next) => {
+  try {
+    const [mtgRes, sumRes] = await Promise.all([
+      pool.query(
+        `SELECT id, title FROM meetings WHERE id = $1 AND company_id = $2 LIMIT 1`,
+        [req.params.meetingId, req.companyId]
+      ),
+      pool.query(
+        `SELECT summary_json AS summary FROM meeting_summaries WHERE meeting_id = $1 AND company_id = $2 LIMIT 1`,
+        [req.params.meetingId, req.companyId]
+      ),
+    ]);
+    const mtg = mtgRes.rows[0];
+    if (!mtg) throw new HttpError(404, "Meeting not found.");
+    if (!sumRes.rows[0]?.summary) {
+      throw new HttpError(
+        412,
+        "Cannot prepare MOM email before meeting summary/MOM is generated."
+      );
+    }
+
+    await createOrUpdateMeetingEmailDraft({
+      companyId: req.companyId,
+      userId: req.user?.id || null,
+      meetingId: mtg.id,
+      meetingTitle: mtg.title,
+      summary: sumRes.rows[0].summary,
+      senderName: req.user?.name || "METAKEET AI",
+      forceUpdate: true,
+      automationStatus: "awaiting_approval",
+    });
+
+    const draftRes = await pool.query(
+      `UPDATE email_drafts
+       SET status = CASE WHEN status = 'Draft' THEN 'Pending Approval' ELSE status END,
+           automation_status = 'awaiting_approval',
+           updated_at = NOW()
+       WHERE company_id = $1 AND meeting_id = $2
+       RETURNING id, meeting_id AS "meetingId", subject, body, recipients_json AS recipients,
+                 status, automation_status AS "automationStatus", updated_at AS "updatedAt"`,
+      [req.companyId, mtg.id]
+    );
+
+    await writeAuditLog({
+      companyId: req.companyId,
+      userId: req.user?.id || null,
+      actorName: req.user?.name || "n8n Automation",
+      actorRole: req.user?.role || "Automation",
+      action: "MOM_EMAIL_PREPARED",
+      target: mtg.title,
+      detail: "Prepared MOM follow-up email draft awaiting human approval",
+      ipAddress: req.ip,
+    });
+
+    res.json({ draft: draftRes.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Workflow C: Email approval and Outlook/Gmail delivery
+router.post("/email-drafts/:draftId/approve", async (req, res, next) => {
+  try {
+    const data = approveEmailSchema.parse(req.body);
+    const { rows } = await pool.query(
+      `UPDATE email_drafts
+       SET status = 'Approved (Ready to Send)',
+           automation_status = 'approved',
+           approved_by_user_id = COALESCE($3, approved_by_user_id),
+           updated_at = NOW()
+       WHERE id = $1 AND company_id = $2
+       RETURNING id, meeting_id AS "meetingId", subject, recipients_json AS recipients,
+                 status, automation_status AS "automationStatus", updated_at AS "updatedAt"`,
+      [req.params.draftId, req.companyId, req.user?.id || null]
+    );
+    if (!rows[0]) throw new HttpError(404, "Email draft not found.");
+
+    await writeAuditLog({
+      companyId: req.companyId,
+      userId: req.user?.id || null,
+      actorName: req.user?.name || "n8n Approval",
+      actorRole: req.user?.role || "Automation",
+      action: "EMAIL_APPROVED",
+      target: rows[0].subject,
+      detail: `Explicit approval recorded (${data.provider || "Pending dispatch"})`,
+      ipAddress: req.ip,
+    });
+
+    res.json({ approved: true, draft: rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/email-drafts/:draftId/send", async (req, res, next) => {
+  try {
+    const data = sendEmailSchema.parse(req.body);
+    const draft = await deliverApprovedEmailDraft({
+      companyId: req.companyId,
+      draftId: req.params.draftId,
+      provider: data.provider,
+      approvedByUserId: req.user?.id || null,
+      actorName: req.user?.name || "n8n Automation",
+      actorRole: req.user?.role || "Automation",
+      ipAddress: req.ip,
+    });
+    res.json({
+      delivered: true,
+      duplicatePrevented: Boolean(draft?.duplicatePrevented),
+      draft,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch("/email-drafts/:draftId/status", async (req, res, next) => {
+  try {
+    const data = emailAutomationStatusSchema.parse(req.body);
+    const { rows } = await pool.query(
+      `UPDATE email_drafts
+       SET automation_status = $3,
+           status = COALESCE($4, status),
+           updated_at = NOW()
+       WHERE id = $1 AND company_id = $2
+       RETURNING id, subject, status, automation_status AS "automationStatus", updated_at AS "updatedAt"`,
+      [req.params.draftId, req.companyId, data.automationStatus, data.status || null]
+    );
+    if (!rows[0]) throw new HttpError(404, "Email draft not found.");
+    res.json({ draft: rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Workflow D: Action Item deadline reminders & overdue tracking (deduplicated per day)
+router.get("/reminders/due", async (req, res, next) => {
+  try {
+    const horizonHours = Math.min(168, Math.max(1, Number(req.query.horizonHours) || 24));
+
+    // Automatically promote past-due Pending / In Progress items to Overdue
+    await pool.query(
+      `UPDATE action_items
+       SET status = 'Overdue', updated_at = NOW()
+       WHERE company_id = $1
+         AND status IN ('Pending', 'In Progress')
+         AND deadline_at IS NOT NULL
+         AND deadline_at < NOW()`,
+      [req.companyId]
+    );
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const { rows } = await pool.query(
+      `SELECT ai.id, ai.meeting_id AS "meetingId", m.title AS "meetingTitle",
+              ai.title, ai.description, ai.assignee_name AS "assigneeName",
+              ai.deadline_at AS "deadlineAt", ai.priority, ai.status,
+              ai.reminder_status AS "reminderStatus", ai.last_reminded_at AS "lastRemindedAt",
+              COALESCE(u.email, '') AS "assigneeEmail"
+       FROM action_items ai
+       LEFT JOIN meetings m ON m.id = ai.meeting_id
+       LEFT JOIN users u
+         ON u.company_id = ai.company_id AND LOWER(u.name) = LOWER(ai.assignee_name)
+       WHERE ai.company_id = $1
+         AND ai.status IN ('Pending', 'In Progress', 'Overdue')
+         AND ai.deadline_at IS NOT NULL
+         AND ai.deadline_at <= NOW() + ($2 || ' hours')::interval
+       ORDER BY ai.deadline_at ASC`,
+      [req.companyId, String(horizonHours)]
+    );
+
+    const existingToday = await pool.query(
+      `SELECT dedupe_key AS "dedupeKey"
+       FROM action_item_reminders
+       WHERE company_id = $1 AND created_at >= CURRENT_DATE`,
+      [req.companyId]
+    );
+    const sentKeys = new Set(existingToday.rows.map((r) => r.dedupeKey));
+
+    const nowMs = Date.now();
+    const dueItems = [];
+    for (const item of rows) {
+      const deadlineMs = Date.parse(item.deadlineAt);
+      const reminderType =
+        item.status === "Overdue" || deadlineMs < nowMs
+          ? "overdue"
+          : deadlineMs - nowMs <= 24 * 3600_000 &&
+            new Date(deadlineMs).toISOString().slice(0, 10) === todayStr
+          ? "due_today"
+          : "upcoming_due";
+      const dedupeKey = `${item.id}:${reminderType}:${todayStr}`;
+      if (sentKeys.has(dedupeKey)) continue;
+      dueItems.push({ ...item, reminderType, dedupeKey });
+    }
+
+    res.json({
+      totalDue: dueItems.length,
+      upcomingItems: dueItems.filter((i) => i.reminderType !== "overdue"),
+      overdueItems: dueItems.filter((i) => i.reminderType === "overdue"),
+      items: dueItems,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/reminders/:actionItemId/record", async (req, res, next) => {
+  try {
+    const data = recordReminderSchema.parse(req.body);
+    const itemRes = await pool.query(
+      `SELECT id, meeting_id AS "meetingId", title
+       FROM action_items WHERE id = $1 AND company_id = $2 LIMIT 1`,
+      [req.params.actionItemId, req.companyId]
+    );
+    const item = itemRes.rows[0];
+    if (!item) throw new HttpError(404, "Action item not found.");
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const dedupeKey =
+      data.dedupeKey || `${item.id}:${data.reminderType}:${todayStr}`;
+
+    const { rows } = await pool.query(
+      `INSERT INTO action_item_reminders
+         (company_id, action_item_id, meeting_id, reminder_type, dedupe_key, channel, status, sent_at, last_error)
+       VALUES ($1,$2,$3,$4,$5,$6,$7, CASE WHEN $7 = 'sent' THEN NOW() ELSE NULL END, $8)
+       ON CONFLICT (dedupe_key) DO UPDATE
+       SET status = EXCLUDED.status,
+           sent_at = COALESCE(EXCLUDED.sent_at, action_item_reminders.sent_at),
+           last_error = EXCLUDED.last_error
+       RETURNING id, action_item_id AS "actionItemId", reminder_type AS "reminderType",
+                 dedupe_key AS "dedupeKey", status, sent_at AS "sentAt"`,
+      [
+        req.companyId,
+        item.id,
+        item.meetingId,
+        data.reminderType,
+        dedupeKey,
+        data.channel,
+        data.status,
+        data.lastError || "",
+      ]
+    );
+
+    await pool.query(
+      `UPDATE action_items
+       SET reminder_status = $3,
+           last_reminded_at = CASE WHEN $3 = 'sent' THEN NOW() ELSE last_reminded_at END,
+           updated_at = NOW()
+       WHERE id = $1 AND company_id = $2`,
+      [item.id, req.companyId, data.status]
+    );
+
+    await writeAuditLog({
+      companyId: req.companyId,
+      userId: req.user?.id || null,
+      actorName: req.user?.name || "n8n Reminders",
+      actorRole: req.user?.role || "Automation",
+      action: "ACTION_ITEM_REMINDER_RECORDED",
+      target: item.title,
+      detail: `${data.reminderType} (${data.status}) via ${data.channel}`,
+      ipAddress: req.ip,
+    });
+
+    res.json({ reminder: rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Workflow E: Failed webhook event listing and retry execution
+router.get("/events/failed", async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, meeting_id AS "meetingId", event_type AS "eventType",
+              idempotency_key AS "idempotencyKey", status, attempt_count AS "attemptCount",
+              last_http_status AS "lastHttpStatus", last_error AS "lastError",
+              next_retry_at AS "nextRetryAt", created_at AS "createdAt"
+       FROM automation_webhook_events
+       WHERE company_id = $1 AND status IN ('retrying', 'failed')
+       ORDER BY created_at DESC
+       LIMIT 30`,
+      [req.companyId]
+    );
+    res.json({ events: rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/events/retry", async (req, res, next) => {
+  try {
+    const force = req.query?.force === "true" || req.body?.force === true;
+    const results = await retryPendingWebhookEvents(req.companyId, { force });
+    res.json({ retriedCount: results.length, results });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/events/n8n-error", async (req, res, next) => {
+  try {
+    const workflowName = String(req.body?.workflowName || "Unknown n8n workflow").slice(0, 200);
+    const executionId = String(req.body?.executionId || "").slice(0, 100);
+    const message = String(req.body?.message || "Unknown n8n error").slice(0, 800);
+    await writeAuditLog({
+      companyId: req.companyId,
+      userId: req.user?.id || null,
+      actorName: "n8n Error Handler",
+      actorRole: "Automation",
+      action: "N8N_WORKFLOW_ERROR",
+      target: workflowName,
+      detail: `executionId=${executionId} | ${message}`,
+      ipAddress: req.ip,
+    });
+    res.status(201).json({ recorded: true });
   } catch (err) {
     next(err);
   }

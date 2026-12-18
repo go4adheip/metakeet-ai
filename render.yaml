@@ -46,6 +46,8 @@ services:
         sync: false
       - key: STT_TIMEOUT_MS
         value: "120000"
+      - key: MAX_STORED_RECORDINGS
+        value: "4"
       - key: LLM_PROVIDER
         value: ollama
       - key: LLM_API_URL
@@ -55,6 +57,8 @@ services:
       - key: OCR_API_URL
         sync: false
       - key: AUTOMATION_API_KEY
+        sync: false
+      - key: N8N_WEBHOOK_SECRET
         sync: false
       - key: N8N_MOM_WEBHOOK_URL
         sync: false

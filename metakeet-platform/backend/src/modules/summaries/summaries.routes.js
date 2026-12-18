@@ -9,6 +9,7 @@ import {
   summarySchema,
   syncActionItemsFromSummary,
 } from "../../services/meetingProcessing.service.js";
+import { dispatchMeetingCompletedEvent } from "../../services/automationWebhook.service.js";
 
 const router = Router();
 router.use(authenticate);
@@ -86,19 +87,28 @@ router.post("/:meetingId/generate", async (req, res, next) => {
       summary: summaryRow.summary,
     });
 
-    const emailDraftCreated = await createOrUpdateMeetingEmailDraft({
+    const emailDraftCreated = Boolean(
+      await createOrUpdateMeetingEmailDraft({
+        companyId: req.companyId,
+        userId: req.user.id,
+        meetingId: req.params.meetingId,
+        meetingTitle: mtg.rows[0]?.title || "Meeting",
+        summary: summaryRow.summary,
+        senderName: req.user?.name || "METAKEET AI",
+      })
+    );
+
+    const n8nEvent = await dispatchMeetingCompletedEvent({
       companyId: req.companyId,
-      userId: req.user.id,
       meetingId: req.params.meetingId,
-      meetingTitle: mtg.rows[0]?.title || "Meeting",
-      summary: summaryRow.summary,
-      senderName: req.user?.name || "METAKEET AI",
+      userId: req.user.id,
     });
 
     res.json({
       summary: summaryRow,
       actionItemsCreated,
       emailDraftCreated,
+      n8nEvent,
     });
   } catch (err) {
     next(err);

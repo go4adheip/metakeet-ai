@@ -5,7 +5,8 @@ import { pool } from "../db/pool.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import { writeAuditLog } from "./audit.js";
 import { requestFasterWhisperTranscription } from "./sttClient.service.js";
-import { notifyMomReadyWebhook } from "../modules/automation/automation.routes.js";
+import { dispatchMeetingCompletedEvent } from "./automationWebhook.service.js";
+import { scheduleFifoCleanup } from "./recordingCleanup.service.js";
 
 export const summarySchema = z.object({
   overview: z.string().default(""),
@@ -112,10 +113,10 @@ export async function transcribeRecordingFile({
     throw new HttpError(404, "Recording media file not found on storage disk.");
   }
 
-  const bytes = await fs.promises.readFile(filePath);
+  // Stream file directly from disk via openAsBlob instead of buffering the whole file in RAM
   const data = await requestFasterWhisperTranscription({
     companyId,
-    bytes,
+    filePath,
     mimeType,
     fileName,
     language,
@@ -210,7 +211,12 @@ export async function generateMeetingSummaryFromDb({
     `Transcript:\n${mtg.fullText}`,
   ].join("\n\n");
 
-  const llmRes = await fetch(`${env.llmApiUrl}/chat/completions`, {
+  const llmEndpoint =
+    env.llmProvider === "ollama" && !/\/v1$/i.test(env.llmApiUrl)
+      ? `${env.llmApiUrl}/v1/chat/completions`
+      : `${env.llmApiUrl}/chat/completions`;
+
+  const llmRes = await fetch(llmEndpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -298,17 +304,28 @@ export async function syncActionItemsFromSummary({ companyId, meetingId, summary
 
 export async function createOrUpdateMeetingEmailDraft({
   companyId,
-  userId,
+  userId = null,
   meetingId,
   meetingTitle,
   summary,
   senderName = "METAKEET AI",
+  forceUpdate = false,
+  automationStatus = "awaiting_approval",
 }) {
   const existing = await pool.query(
-    `SELECT id FROM email_drafts WHERE company_id = $1 AND meeting_id = $2 LIMIT 1`,
+    `SELECT id, recipients_json AS recipients
+     FROM email_drafts WHERE company_id = $1 AND meeting_id = $2 LIMIT 1`,
     [companyId, meetingId]
   );
-  if (existing.rows[0]) return false;
+  if (existing.rows[0] && !forceUpdate) return false;
+
+  const partRes = await pool.query(
+    `SELECT DISTINCT LOWER(TRIM(email)) AS email
+     FROM meeting_participants
+     WHERE company_id = $1 AND meeting_id = $2 AND email LIKE '%@%'`,
+    [companyId, meetingId]
+  );
+  const participantEmails = partRes.rows.map((r) => r.email).filter(Boolean);
 
   const keyPts = (summary?.keyPoints || []).length
     ? summary.keyPoints.map((k) => `- ${k}`)
@@ -345,12 +362,45 @@ export async function createOrUpdateMeetingEmailDraft({
     senderName,
   ].join("\n");
 
-  await pool.query(
-    `INSERT INTO email_drafts (company_id, meeting_id, created_by_user_id, subject, body, recipients_json)
-     VALUES ($1,$2,$3,$4,$5,'[]'::jsonb)`,
-    [companyId, meetingId, userId, `MOM & Action Items: ${meetingTitle}`, body]
+  if (existing.rows[0]) {
+    const mergedRecipients = [
+      ...new Set([...(existing.rows[0].recipients || []), ...participantEmails]),
+    ];
+    await pool.query(
+      `UPDATE email_drafts
+       SET subject = $3,
+           body = $4,
+           recipients_json = $5,
+           automation_status = $6,
+           updated_at = NOW()
+       WHERE id = $1 AND company_id = $2`,
+      [
+        existing.rows[0].id,
+        companyId,
+        `MOM & Action Items: ${meetingTitle}`,
+        body,
+        JSON.stringify(mergedRecipients),
+        automationStatus,
+      ]
+    );
+    return existing.rows[0].id;
+  }
+
+  const ins = await pool.query(
+    `INSERT INTO email_drafts (company_id, meeting_id, created_by_user_id, subject, body, recipients_json, automation_status)
+     VALUES ($1,$2,$3,$4,$5,$6,$7)
+     RETURNING id`,
+    [
+      companyId,
+      meetingId,
+      userId,
+      `MOM & Action Items: ${meetingTitle}`,
+      body,
+      JSON.stringify(participantEmails),
+      automationStatus,
+    ]
   );
-  return true;
+  return ins.rows[0]?.id || true;
 }
 
 export async function processMeetingPipeline({
@@ -386,22 +436,31 @@ export async function processMeetingPipeline({
     [meetingId, companyId]
   );
 
+  let resolvedRecordingId = recordingId || null;
+  let transcriptionFailed = false;
+  let summaryFailed = false;
+
   if (forceTranscribe || !transcriptRes.rows[0]?.fullText?.trim()) {
-    const recRes = recordingId
+    const recRes = resolvedRecordingId
       ? await pool.query(
-          `SELECT id, file_name AS "fileName", storage_path AS "storagePath", mime_type AS "mimeType"
+          `SELECT id, file_name AS "fileName", storage_path AS "storagePath", mime_type AS "mimeType", storage_deleted AS "storageDeleted"
            FROM recordings WHERE id = $1 AND company_id = $2 LIMIT 1`,
-          [recordingId, companyId]
+          [resolvedRecordingId, companyId]
         )
       : await pool.query(
-          `SELECT id, file_name AS "fileName", storage_path AS "storagePath", mime_type AS "mimeType"
-           FROM recordings WHERE meeting_id = $1 AND company_id = $2
+          `SELECT id, file_name AS "fileName", storage_path AS "storagePath", mime_type AS "mimeType", storage_deleted AS "storageDeleted"
+           FROM recordings WHERE meeting_id = $1 AND company_id = $2 AND storage_deleted = FALSE
            ORDER BY created_at DESC LIMIT 1`,
           [meetingId, companyId]
         );
 
     const rec = recRes.rows[0];
-    if (rec) {
+    if (rec && !rec.storageDeleted) {
+      resolvedRecordingId = rec.id;
+      await pool.query(
+        `UPDATE recordings SET processing_status = 'processing' WHERE id = $1 AND company_id = $2`,
+        [rec.id, companyId]
+      );
       try {
         const transcript = await transcribeRecordingFile({
           companyId,
@@ -418,6 +477,13 @@ export async function processMeetingPipeline({
         result.noSpeechDetected = !transcript.fullText?.trim();
         transcriptRes = { rows: [transcript] };
       } catch (err) {
+        transcriptionFailed = true;
+        await pool
+          .query(
+            `UPDATE recordings SET processing_status = 'failed' WHERE id = $1 AND company_id = $2`,
+            [rec.id, companyId]
+          )
+          .catch(() => {});
         result.warnings.push(`Transcription failed: ${err.message}`);
       }
     } else {
@@ -445,21 +511,32 @@ export async function processMeetingPipeline({
         meetingId,
         summary: summaryRow.summary,
       });
-      result.emailDraftCreated = await createOrUpdateMeetingEmailDraft({
-        companyId,
-        userId: user.id,
-        meetingId,
-        meetingTitle: meeting.title,
-        summary: summaryRow.summary,
-        senderName: user?.name || "METAKEET AI",
-      });
-      if (recordingId) {
+      result.emailDraftCreated = Boolean(
+        await createOrUpdateMeetingEmailDraft({
+          companyId,
+          userId: user?.id || null,
+          meetingId,
+          meetingTitle: meeting.title,
+          summary: summaryRow.summary,
+          senderName: user?.name || "METAKEET AI",
+        })
+      );
+      if (resolvedRecordingId) {
         await pool.query(
           `UPDATE recordings SET processing_status = 'processed' WHERE id = $1 AND company_id = $2`,
-          [recordingId, companyId]
+          [resolvedRecordingId, companyId]
         );
       }
     } catch (err) {
+      summaryFailed = true;
+      if (resolvedRecordingId) {
+        await pool
+          .query(
+            `UPDATE recordings SET processing_status = 'retry_pending' WHERE id = $1 AND company_id = $2`,
+            [resolvedRecordingId, companyId]
+          )
+          .catch(() => {});
+      }
       result.warnings.push(`AI summary failed: ${err.message}`);
     }
   } else if (hasSpeech && !env.llmApiUrl) {
@@ -472,17 +549,17 @@ export async function processMeetingPipeline({
     );
   }
 
-  if (result.transcriptSaved || result.summarySaved) {
-    await notifyMomReadyWebhook({
+  // Trigger background FIFO audio cleanup only after processing completed without retryable errors
+  if (result.transcriptSaved && !transcriptionFailed && !summaryFailed) {
+    scheduleFifoCleanup(companyId);
+  }
+
+  // Trigger n8n ONLY when both transcript AND MOM summary are ready
+  if (hasSpeech && result.summarySaved) {
+    result.n8nEvent = await dispatchMeetingCompletedEvent({
       companyId,
       meetingId,
-      meetingTitle: meeting.title,
-      transcriptSaved: result.transcriptSaved,
-      segmentCount: result.segmentCount,
-      summarySaved: result.summarySaved,
-      actionItemsCreated: result.actionItemsCreated,
-      emailDraftCreated: result.emailDraftCreated,
-      warnings: result.warnings,
+      userId: user?.id || null,
     });
   }
 

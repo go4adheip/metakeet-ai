@@ -1,0 +1,149 @@
+{
+  "name": "A. METAKEET AI — Meeting Completed Trigger",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "metakeet-meeting-completed",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a-webhook-1",
+      "webhookId": "a1b2c3d4-0001-4000-8000-metakeet0001",
+      "name": "On Meeting Completed Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [160, 260]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "cond-auth",
+              "leftValue": "={{ ($json.headers?.['x-api-key'] || $json.headers?.['X-API-Key'] || '') === ($env.METAKEET_AUTOMATION_API_KEY || '') && Boolean($env.METAKEET_AUTOMATION_API_KEY) }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a-auth-check",
+      "name": "Verify Webhook Auth",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [380, 260]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ received: false, error: 'Unauthorized webhook request' }) }}",
+        "options": { "responseCode": 401 }
+      },
+      "id": "a-respond-unauth",
+      "name": "Reject Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [600, 440]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "cond-transcript",
+              "leftValue": "={{ Boolean($json.body?.transcript?.fullText) }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            },
+            {
+              "id": "cond-mom",
+              "leftValue": "={{ Boolean($json.body?.summary?.overview || $json.body?.summary?.keyPoints?.length) }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a-if-ready-2",
+      "name": "Transcript & MOM Ready?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [600, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.N8N_LOCAL_URL || 'http://127.0.0.1:5678') + '/webhook/metakeet-prepare-mom-email' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{$env.METAKEET_AUTOMATION_API_KEY}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "id": "a-dispatch-email-3",
+      "name": "Trigger MOM & Email Preparation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [860, 140]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ received: true, meetingId: $('On Meeting Completed Webhook').item.json.body?.meetingId, draftId: $json.draftId || null, status: 'triggered_mom_email' }) }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "a-respond-ok-4",
+      "name": "Acknowledge Trigger",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1100, 140]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ received: false, reason: 'Transcript and MOM must both be ready' }) }}",
+        "options": { "responseCode": 412 }
+      },
+      "id": "a-respond-skip-5",
+      "name": "Reject Incomplete Payload",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [860, 320]
+    }
+  ],
+  "connections": {
+    "On Meeting Completed Webhook": {
+      "main": [[{ "node": "Verify Webhook Auth", "type": "main", "index": 0 }]]
+    },
+    "Verify Webhook Auth": {
+      "main": [
+        [{ "node": "Transcript & MOM Ready?", "type": "main", "index": 0 }],
+        [{ "node": "Reject Unauthorized", "type": "main", "index": 0 }]
+      ]
+    },
+    "Transcript & MOM Ready?": {
+      "main": [
+        [{ "node": "Trigger MOM & Email Preparation", "type": "main", "index": 0 }],
+        [{ "node": "Reject Incomplete Payload", "type": "main", "index": 0 }]
+      ]
+    },
+    "Trigger MOM & Email Preparation": {
+      "main": [[{ "node": "Acknowledge Trigger", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": true,
+  "settings": { "executionOrder": "v1", "errorWorkflow": "2bWxlX1X4LOH5VIn" }
+}

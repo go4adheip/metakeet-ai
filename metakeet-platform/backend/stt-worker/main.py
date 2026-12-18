@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import gc
 import hmac
 import io
 import os
@@ -138,35 +139,39 @@ def _run_whisper_transcription(tmp_path: str, lang_code: str, initial_prompt: st
     full_text = []
     prev_normalized = ""
 
-    for seg in segments_iter:
-        if getattr(seg, "no_speech_prob", 0.0) > 0.75:
-            continue
-        text = clean_segment_text(seg.text)
-        if not text:
-            continue
-        normalized = text.lower()
-        if normalized == prev_normalized:
-            continue
-        prev_normalized = normalized
+    try:
+        for seg in segments_iter:
+            if getattr(seg, "no_speech_prob", 0.0) > 0.75:
+                continue
+            text = clean_segment_text(seg.text)
+            if not text:
+                continue
+            normalized = text.lower()
+            if normalized == prev_normalized:
+                continue
+            prev_normalized = normalized
 
-        full_text.append(text)
-        segments.append(
-            {
-                "start": round(seg.start, 2),
-                "end": round(seg.end, 2),
-                "speaker": "Speaker",
-                "text": text,
-            }
-        )
+            full_text.append(text)
+            segments.append(
+                {
+                    "start": round(seg.start, 2),
+                    "end": round(seg.end, 2),
+                    "speaker": "Speaker",
+                    "text": text,
+                }
+            )
 
-    return {
-        "model": _active_model_size,
-        "language": info.language,
-        "duration": info.duration,
-        "speaker_diarization": False,
-        "text": " ".join(full_text),
-        "segments": segments,
-    }
+        return {
+            "model": _active_model_size,
+            "language": info.language,
+            "duration": info.duration,
+            "speaker_diarization": False,
+            "text": " ".join(full_text),
+            "segments": segments,
+        }
+    finally:
+        del segments_iter, info
+        gc.collect()
 
 
 def _run_ocr_extraction(raw_bytes: bytes):
@@ -175,8 +180,12 @@ def _run_ocr_extraction(raw_bytes: bytes):
 
     engine = get_ocr_engine()
     img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
-    img_np = np.array(img)
-    result, elapse = engine(img_np)
+    try:
+        img_np = np.array(img)
+        result, elapse = engine(img_np)
+    finally:
+        img.close()
+        gc.collect()
 
     lines = []
     blocks = []
@@ -257,29 +266,68 @@ def health():
     }
 
 
+STREAM_CHUNK_BYTES = 1024 * 1024  # 1 MiB chunks to bound peak RAM on 512 MB Render worker
+
+
+async def _stream_upload_to_tempfile(upload: UploadFile, suffix: str) -> str:
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+    tmp_path = tmp.name
+    total_bytes = 0
+    try:
+        while True:
+            chunk = await upload.read(STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Audio file exceeds MAX_UPLOAD_MB ({MAX_UPLOAD_MB} MB).",
+                )
+            tmp.write(chunk)
+        tmp.flush()
+    except Exception:
+        tmp.close()
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+    else:
+        tmp.close()
+
+    if total_bytes == 0:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise HTTPException(status_code=400, detail="Uploaded audio file is empty.")
+
+    return tmp_path
+
+
 @app.post("/extract", dependencies=[Depends(verify_api_key)])
 async def extract_ocr(frame: UploadFile = File(...)):
     if not ENABLE_OCR:
+        await frame.close()
         raise HTTPException(
             status_code=503,
             detail="OCR is disabled on this worker (set ENABLE_OCR=true to enable).",
         )
 
-    raw_bytes = await frame.read()
-    if not raw_bytes:
-        raise HTTPException(status_code=400, detail="Uploaded image frame is empty.")
-    if len(raw_bytes) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Image exceeds MAX_UPLOAD_MB ({MAX_UPLOAD_MB} MB).",
-        )
-
     try:
+        raw_bytes = await frame.read(MAX_UPLOAD_BYTES + 1)
+        if not raw_bytes:
+            raise HTTPException(status_code=400, detail="Uploaded image frame is empty.")
+        if len(raw_bytes) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Image exceeds MAX_UPLOAD_MB ({MAX_UPLOAD_MB} MB).",
+            )
         return await run_in_threadpool(_run_ocr_extraction, raw_bytes)
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"OCR processing failed: {exc}") from exc
+    finally:
+        await frame.close()
+        gc.collect()
 
 
 @app.post("/v1/audio/transcriptions", dependencies=[Depends(verify_api_key)])
@@ -288,19 +336,12 @@ async def transcribe(
     language: str = Form("en"),
     prompt: str = Form(""),
 ):
-    raw_bytes = await file.read()
-    if not raw_bytes:
-        raise HTTPException(status_code=400, detail="Uploaded audio file is empty.")
-    if len(raw_bytes) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Audio file exceeds MAX_UPLOAD_MB ({MAX_UPLOAD_MB} MB).",
-        )
-
     suffix = os.path.splitext(file.filename or "audio.webm")[1] or ".webm"
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-        tmp.write(raw_bytes)
-        tmp_path = tmp.name
+    tmp_path = None
+    try:
+        tmp_path = await _stream_upload_to_tempfile(file, suffix)
+    finally:
+        await file.close()
 
     initial_prompt = (
         prompt.strip()
@@ -320,8 +361,12 @@ async def transcribe(
             status_code=422, detail=f"Audio transcription failed: {exc}"
         ) from exc
     finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        gc.collect()
 
 
 if __name__ == "__main__":

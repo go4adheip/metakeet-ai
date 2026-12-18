@@ -39,6 +39,10 @@ export const env = {
   mediaStorageDir:
     process.env.MEDIA_STORAGE_DIR ||
     path.resolve(__dirname, "../../storage/media"),
+  maxStoredRecordings: Math.max(
+    1,
+    Number(process.env.MAX_STORED_RECORDINGS) || 4
+  ),
   sttProvider: process.env.STT_PROVIDER || "faster-whisper",
   sttApiUrl: normalizeSttBaseUrl(
     process.env.STT_API_URL || process.env.FASTER_WHISPER_URL
@@ -71,5 +75,9 @@ export const env = {
     process.env.GOOGLE_REDIRECT_URI ||
     "http://127.0.0.1:5060/api/integrations/google/callback",
   automationApiKey: process.env.AUTOMATION_API_KEY || "",
-  n8nMomWebhookUrl: stripTrailingSlash(process.env.N8N_MOM_WEBHOOK_URL),
+  n8nWebhookSecret: process.env.N8N_WEBHOOK_SECRET || "",
+  n8nMomWebhookUrl: stripTrailingSlash(
+    process.env.N8N_MEETING_COMPLETED_WEBHOOK_URL ||
+      process.env.N8N_MOM_WEBHOOK_URL
+  ),
 };

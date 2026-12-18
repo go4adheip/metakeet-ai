@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import fs, { openAsBlob } from "node:fs";
 import path from "node:path";
 import { Router } from "express";
 import multer from "multer";
@@ -8,6 +8,10 @@ import { authenticate, requireRole } from "../../middleware/auth.js";
 import { HttpError } from "../../middleware/errorHandler.js";
 import { writeAuditLog } from "../../services/audit.js";
 import { processMeetingPipeline } from "../../services/meetingProcessing.service.js";
+import {
+  getCompanyFifoLimit,
+  runFifoCleanupForCompany,
+} from "../../services/recordingCleanup.service.js";
 
 const router = Router();
 router.use(authenticate);
@@ -28,18 +32,25 @@ const upload = multer({ storage, limits: { fileSize: 150 * 1024 * 1024 } });
 
 router.get("/recordings", async (req, res, next) => {
   try {
-    const { rows } = await pool.query(
-      `SELECT id, meeting_id AS "meetingId", recording_type AS "recordingType",
-              file_name AS "fileName", mime_type AS "mimeType",
-              size_bytes AS "sizeBytes", duration_seconds AS "durationSeconds",
-              processing_status AS "processingStatus", consent_confirmed AS "consentConfirmed",
-              retention_expires_at AS "retentionExpiresAt", created_at AS "createdAt"
-       FROM recordings
-       WHERE company_id = $1
-       ORDER BY created_at DESC`,
-      [req.companyId]
-    );
-    res.json({ recordings: rows });
+    const includeCleaned = req.query?.includeCleaned === "true";
+    const [recRes, fifoLimit] = await Promise.all([
+      pool.query(
+        `SELECT id, meeting_id AS "meetingId", recording_type AS "recordingType",
+                file_name AS "fileName", mime_type AS "mimeType",
+                size_bytes AS "sizeBytes", duration_seconds AS "durationSeconds",
+                processing_status AS "processingStatus", consent_confirmed AS "consentConfirmed",
+                storage_deleted AS "storageDeleted", storage_deleted_at AS "storageDeletedAt",
+                cleanup_status AS "cleanupStatus", cleanup_reason AS "cleanupReason",
+                retention_expires_at AS "retentionExpiresAt", created_at AS "createdAt"
+         FROM recordings
+         WHERE company_id = $1
+           ${includeCleaned ? "" : "AND storage_deleted = FALSE"}
+         ORDER BY created_at DESC`,
+        [req.companyId]
+      ),
+      getCompanyFifoLimit(req.companyId),
+    ]);
+    res.json({ recordings: recRes.rows, maxStoredRecordings: fifoLimit });
   } catch (err) {
     next(err);
   }
@@ -71,28 +82,41 @@ router.post("/recordings/upload", upload.single("media"), async (req, res, next)
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + retentionDays);
 
-    const { rows } = await pool.query(
-      `INSERT INTO recordings (company_id, meeting_id, uploaded_by_user_id, recording_type, file_name, storage_path, mime_type, size_bytes, duration_seconds, consent_confirmed, retention_expires_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-       RETURNING id, meeting_id AS "meetingId", recording_type AS "recordingType",
-                 file_name AS "fileName", mime_type AS "mimeType",
-                 size_bytes AS "sizeBytes", duration_seconds AS "durationSeconds",
-                 processing_status AS "processingStatus", consent_confirmed AS "consentConfirmed",
-                 retention_expires_at AS "retentionExpiresAt", created_at AS "createdAt"`,
-      [
-        req.companyId,
-        req.body?.meetingId || null,
-        req.user.id,
-        recordingType,
-        req.file.filename,
-        req.file.path,
-        req.file.mimetype || "audio/webm",
-        req.file.size,
-        Number(req.body?.durationSeconds || 0),
-        true,
-        expiresAt.toISOString(),
-      ]
-    );
+    const initialStatus =
+      req.body?.meetingId && req.body?.autoProcess !== "false"
+        ? "processing"
+        : "stored";
+
+    let rows;
+    try {
+      ({ rows } = await pool.query(
+        `INSERT INTO recordings (company_id, meeting_id, uploaded_by_user_id, recording_type, file_name, storage_path, mime_type, size_bytes, duration_seconds, processing_status, consent_confirmed, retention_expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+         RETURNING id, meeting_id AS "meetingId", recording_type AS "recordingType",
+                   file_name AS "fileName", mime_type AS "mimeType",
+                   size_bytes AS "sizeBytes", duration_seconds AS "durationSeconds",
+                   processing_status AS "processingStatus", consent_confirmed AS "consentConfirmed",
+                   storage_deleted AS "storageDeleted", cleanup_status AS "cleanupStatus",
+                   retention_expires_at AS "retentionExpiresAt", created_at AS "createdAt"`,
+        [
+          req.companyId,
+          req.body?.meetingId || null,
+          req.user.id,
+          recordingType,
+          req.file.filename,
+          req.file.path,
+          req.file.mimetype || "audio/webm",
+          req.file.size,
+          Number(req.body?.durationSeconds || 0),
+          initialStatus,
+          true,
+          expiresAt.toISOString(),
+        ]
+      ));
+    } catch (dbErr) {
+      fs.promises.unlink(req.file.path).catch(() => {});
+      throw dbErr;
+    }
 
     await writeAuditLog({
       companyId: req.companyId,
@@ -126,12 +150,19 @@ router.post("/recordings/upload", upload.single("media"), async (req, res, next)
 router.get("/recordings/:id/download", async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, file_name AS "fileName", storage_path AS "storagePath"
+      `SELECT id, file_name AS "fileName", storage_path AS "storagePath",
+              storage_deleted AS "storageDeleted", cleanup_status AS "cleanupStatus"
        FROM recordings WHERE id = $1 AND company_id = $2 LIMIT 1`,
       [req.params.id, req.companyId]
     );
     const rec = rows[0];
     if (!rec) throw new HttpError(404, "Recording not found.");
+    if (rec.storageDeleted) {
+      throw new HttpError(
+        404,
+        "Original audio was removed by FIFO cleanup; transcripts and MOMs remain preserved."
+      );
+    }
     if (!fs.existsSync(rec.storagePath)) {
       throw new HttpError(404, "Media file missing from managed storage.");
     }
@@ -205,6 +236,19 @@ router.post(
   }
 );
 
+router.post(
+  "/recordings/fifo-cleanup",
+  requireRole(["Super Admin", "Company Admin"]),
+  async (req, res, next) => {
+    try {
+      const summary = await runFifoCleanupForCompany(req.companyId);
+      res.json(summary);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 router.post("/screen-ocr", upload.single("frame"), async (req, res, next) => {
   try {
     if (!env.ocrApiUrl) {
@@ -217,11 +261,13 @@ router.post("/screen-ocr", upload.single("frame"), async (req, res, next) => {
       throw new HttpError(400, "Image frame is required under field 'frame'.");
     }
 
-    const bytes = await fs.promises.readFile(req.file.path);
+    const frameBlob = await openAsBlob(req.file.path, {
+      type: req.file.mimetype || "image/png",
+    });
     const form = new FormData();
     form.append(
       "frame",
-      new Blob([bytes], { type: req.file.mimetype || "image/png" }),
+      frameBlob,
       req.file.originalname || "frame.png"
     );
 
