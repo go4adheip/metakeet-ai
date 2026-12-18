@@ -14,8 +14,15 @@ const {
 } = require("electron");
 const http = require("node:http");
 const crypto = require("node:crypto");
-const { execFile } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const { spawn } = require("node:child_process");
 const path = require("node:path");
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
 
 let mainWindow = null;
 let tray = null;
@@ -24,6 +31,8 @@ let companionServer = null;
 let monitorTimer = null;
 let backendPollTimer = null;
 let activeMonitorTarget = null;
+let teamsProbeProc = null;
+let probeQueue = Promise.resolve();
 let authSession = { apiBaseUrl: "", token: "" };
 const seenTriggerIds = new Set();
 let lastTeamsState = {
@@ -44,6 +53,11 @@ app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
 const IDLE_TEAMS_TITLES = new Set([
   "microsoft teams",
+  "microsoft teams (work or school)",
+  "meet | microsoft teams",
+  "meet now | microsoft teams",
+  "home | microsoft teams",
+  "communities | microsoft teams",
   "chat | microsoft teams",
   "calendar | microsoft teams",
   "activity | microsoft teams",
@@ -51,6 +65,11 @@ const IDLE_TEAMS_TITLES = new Set([
   "calls | microsoft teams",
   "files | microsoft teams",
   "apps | microsoft teams",
+  "people | microsoft teams",
+  "notifications | microsoft teams",
+  "settings | microsoft teams",
+  "join a meeting | microsoft teams",
+  "join conversation | microsoft teams",
 ]);
 
 function convertToTeamsDesktopUri(joinUrl = "") {
@@ -67,116 +86,229 @@ function isIdleTeamsTitle(title = "") {
   const norm = String(title || "").trim().toLowerCase();
   if (!norm) return true;
   if (IDLE_TEAMS_TITLES.has(norm)) return true;
-  if (/^(chat|calendar|activity|teams|calls|files|apps|people|notifications|settings|search)\s*\|/i.test(norm)) {
+  if (/^(meet|meet now|home|communities|chat|calendar|activity|teams|calls|files|apps|people|notifications|settings|search|join a meeting|join conversation)\s*\|/i.test(norm)) {
     return true;
   }
   return false;
 }
 
-function isCallWindowTitle(title = "", expectedTitle = "") {
+function isCallWindowTitle(title = "", expectedTitle = "", allTitles = [], renderActive = false) {
   const norm = String(title || "").trim().toLowerCase();
   if (!norm) return false;
   if (isIdleTeamsTitle(norm)) return false;
-  if (expectedTitle) {
+  if (norm.includes("meeting compact view")) return true;
+  if (/^(in call|call in progress|call with)/i.test(norm)) return true;
+  if (expectedTitle && allTitles.length >= 2 && renderActive) {
     const cleanExpected = expectedTitle.trim().toLowerCase();
     if (cleanExpected && norm.includes(cleanExpected.slice(0, 18))) {
       return true;
     }
   }
-  if (/^(meeting|meet now|call|in call|teams meeting|presenting|call with)/i.test(norm)) {
-    return true;
-  }
-  if (norm.includes("meeting compact view")) return true;
-  // New Teams opens active calls in a separate window titled "<Meeting Subject> | Microsoft Teams"
-  if (norm.includes("| microsoft teams")) {
-    return true;
-  }
   return false;
 }
 
-function inspectWindowsTeamsState(expectedTitle = "") {
-  return new Promise((resolve) => {
-    if (process.platform !== "win32") {
-      resolve({
-        teamsRunning: false,
-        teamsMicActive: false,
-        inActiveCall: false,
-        detectionReason: "",
-        windowTitles: [],
-        matchedTitle: "",
-        checkedAt: new Date().toISOString(),
-      });
-      return;
+const WIN32_PROBE_SCRIPT = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Diagnostics;
+
+public class TeamsAudioProbe {
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator {}
+    [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceEnumerator {
+        int NotImpl1();
+        int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice);
     }
-
-    const psScript = [
-      "$teamsProcs = @(Get-Process -Name 'ms-teams','Teams' -ErrorAction SilentlyContinue);",
-      "$titles = @($teamsProcs | Where-Object { $_.MainWindowTitle } | Select-Object -ExpandProperty MainWindowTitle);",
-      "$browserTitles = @(Get-Process -Name 'msedge','chrome' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'Microsoft Teams' } | Select-Object -ExpandProperty MainWindowTitle);",
-      "$allTitles = @($titles + $browserTitles | Select-Object -Unique);",
-      "$micActive = $false;",
-      "$micRoot = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone';",
-      "if (Test-Path $micRoot) {",
-      "  $items = Get-ChildItem -Path $micRoot -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match 'MSTeams|ms-teams|Teams' };",
-      "  foreach ($it in $items) {",
-      "    $p = Get-ItemProperty $it.PSPath -ErrorAction SilentlyContinue;",
-      "    if ($p -and $p.LastUsedTimeStart -gt 0 -and $p.LastUsedTimeStop -eq 0) { $micActive = $true; break }",
-      "  }",
-      "}",
-      "@{ teamsRunning = ($teamsProcs.Count -gt 0 -or $browserTitles.Count -gt 0); micActive = $micActive; titles = $allTitles } | ConvertTo-Json -Compress",
-    ].join(" ");
-
-    execFile(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", psScript],
-      { timeout: 3500 },
-      (err, stdout) => {
-        if (err) {
-          resolve({
-            teamsRunning: false,
-            teamsMicActive: false,
-            inActiveCall: false,
-            detectionReason: "",
-            windowTitles: [],
-            matchedTitle: "",
-            error: err.message,
-            checkedAt: new Date().toISOString(),
-          });
-          return;
-        }
-        let parsed = { teamsRunning: false, micActive: false, titles: [] };
+    [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDevice {
+        int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+    }
+    [Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionManager2 {
+        int NotImpl1(); int NotImpl2();
+        int GetSessionEnumerator(out IAudioSessionEnumerator SessionEnum);
+    }
+    [Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionEnumerator {
+        int GetCount(out int SessionCount);
+        int GetSession(int SessionCount, out IAudioSessionControl Session);
+    }
+    [Guid("F4B1A599-7266-4319-A8CA-E70ACB11E8CD"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionControl {
+        int GetState(out int pRetVal);
+    }
+    [Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionControl2 : IAudioSessionControl {
+        new int GetState(out int pRetVal);
+        int GetDisplayName([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+        int SetDisplayName(string Value, Guid EventContext);
+        int GetIconPath([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+        int SetIconPath(string Value, Guid EventContext);
+        int GetGroupingParam(out Guid pRetVal);
+        int SetGroupingParam(Guid Override, Guid EventContext);
+        int NotImpl1(); int NotImpl2();
+        int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+        int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string pRetVal);
+        int GetProcessId(out uint pRetVal);
+        int IsSystemSoundsSession();
+        int SetDuckingPreference(bool optOut);
+    }
+    public static bool IsTeamsSessionActive(int dataFlow) {
         try {
-          parsed = JSON.parse(String(stdout || "{}").trim() || "{}");
-        } catch {
-          parsed = { teamsRunning: false, micActive: false, titles: [] };
+            var enumObj = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
+            for (int role = 0; role <= 2; role += 2) {
+                IMMDevice dev;
+                if (enumObj.GetDefaultAudioEndpoint(dataFlow, role, out dev) != 0 || dev == null) continue;
+                Guid iid = new Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");
+                object mgrObj;
+                if (dev.Activate(ref iid, 23, IntPtr.Zero, out mgrObj) != 0) continue;
+                var mgr = (IAudioSessionManager2)mgrObj;
+                IAudioSessionEnumerator sessions;
+                mgr.GetSessionEnumerator(out sessions);
+                int count; sessions.GetCount(out count);
+                for (int i = 0; i < count; i++) {
+                    IAudioSessionControl ctrl;
+                    sessions.GetSession(i, out ctrl);
+                    int st = 0; ctrl.GetState(out st);
+                    if (st != 1) continue;
+                    var c2 = ctrl as IAudioSessionControl2;
+                    if (c2 == null) continue;
+                    uint pid = 0; c2.GetProcessId(out pid);
+                    if (pid == 0) continue;
+                    try {
+                        string pname = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
+                        if (pname == "ms-teams" || pname == "teams") return true;
+                    } catch {}
+                }
+            }
+        } catch {}
+        return false;
+    }
+}
+"@
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    if ($line -eq "QUIT") { break }
+    $teamsProcs = @(Get-Process -Name 'ms-teams','Teams' -ErrorAction SilentlyContinue)
+    $titles = @($teamsProcs | Where-Object { $_.MainWindowTitle } | Select-Object -ExpandProperty MainWindowTitle)
+    $captureActive = [TeamsAudioProbe]::IsTeamsSessionActive(1)
+    $renderActive = [TeamsAudioProbe]::IsTeamsSessionActive(0)
+    $micRegActive = $false
+    $micRoot = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone'
+    if (Test-Path $micRoot) {
+        $items = Get-ChildItem -Path $micRoot -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match 'MSTeams|ms-teams|Teams' }
+        foreach ($it in $items) {
+            $p = Get-ItemProperty $it.PSPath -ErrorAction SilentlyContinue
+            if ($p -and $p.LastUsedTimeStart -gt 0 -and $p.LastUsedTimeStop -eq 0) { $micRegActive = $true; break }
         }
-        const titles = Array.isArray(parsed.titles)
-          ? parsed.titles.filter(Boolean)
-          : parsed.titles
-          ? [parsed.titles]
-          : [];
-        const teamsMicActive = Boolean(parsed.micActive);
-        const explicitMatch =
-          titles.find((t) => isCallWindowTitle(t, expectedTitle)) || "";
-        const inActiveCall = Boolean(explicitMatch || (parsed.teamsRunning && teamsMicActive));
-        const detectionReason = teamsMicActive
-          ? "Windows Teams microphone session active"
-          : explicitMatch
-          ? "Active Teams meeting window detected"
-          : "";
+    }
+    $out = @{ teamsRunning = ($teamsProcs.Count -gt 0); captureActive = $captureActive; renderActive = $renderActive; micRegActive = $micRegActive; titles = $titles } | ConvertTo-Json -Compress
+    [Console]::Out.WriteLine($out)
+    [Console]::Out.Flush()
+}
+`;
 
-        resolve({
-          teamsRunning: Boolean(parsed.teamsRunning || titles.length > 0),
-          teamsMicActive,
-          inActiveCall,
-          detectionReason,
-          windowTitles: titles,
-          matchedTitle: explicitMatch || (teamsMicActive ? "Microsoft Teams Active Audio" : ""),
-          checkedAt: new Date().toISOString(),
-        });
-      }
-    );
+function ensureProbeProcess() {
+  if (teamsProbeProc && !teamsProbeProc.killed) return teamsProbeProc;
+  const probeScriptPath = path.join(os.tmpdir(), "metakeet-teams-audio-probe.ps1");
+  fs.writeFileSync(probeScriptPath, WIN32_PROBE_SCRIPT, "utf8");
+  teamsProbeProc = spawn(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", probeScriptPath],
+    { stdio: ["pipe", "pipe", "ignore"] }
+  );
+  teamsProbeProc.on("exit", () => {
+    teamsProbeProc = null;
   });
+  return teamsProbeProc;
+}
+
+function queryWin32TeamsProbe() {
+  const run = () =>
+    new Promise((resolve) => {
+      const proc = ensureProbeProcess();
+      let buf = "";
+      const timer = setTimeout(() => {
+        proc.stdout.off("data", onData);
+        resolve(null);
+      }, 4000);
+      const onData = (chunk) => {
+        buf += chunk.toString("utf8");
+        const nl = buf.indexOf("\n");
+        if (nl !== -1) {
+          clearTimeout(timer);
+          proc.stdout.off("data", onData);
+          const line = buf.slice(0, nl).trim();
+          try {
+            resolve(JSON.parse(line));
+          } catch {
+            resolve(null);
+          }
+        }
+      };
+      proc.stdout.on("data", onData);
+      proc.stdin.write("CHECK\n");
+    });
+
+  probeQueue = probeQueue.then(run, run);
+  return probeQueue;
+}
+
+async function inspectWindowsTeamsState(expectedTitle = "") {
+  if (process.platform !== "win32") {
+    return {
+      teamsRunning: false,
+      teamsMicActive: false,
+      inActiveCall: false,
+      detectionReason: "",
+      windowTitles: [],
+      matchedTitle: "",
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  const parsed = (await queryWin32TeamsProbe()) || {
+    teamsRunning: false,
+    captureActive: false,
+    renderActive: false,
+    micRegActive: false,
+    titles: [],
+  };
+  const titles = Array.isArray(parsed.titles)
+    ? parsed.titles.filter(Boolean)
+    : parsed.titles
+    ? [parsed.titles]
+    : [];
+
+  const teamsCaptureActive = Boolean(parsed.captureActive || parsed.micRegActive);
+  const explicitCallWindow =
+    titles.find((t) =>
+      isCallWindowTitle(t, expectedTitle, titles, Boolean(parsed.renderActive))
+    ) || "";
+
+  // Only detect an active call when Teams has an active Windows audio capture session
+  // (or an explicit popped-out call stage window), never from home/chat/preview screens.
+  const inActiveCall = Boolean(
+    parsed.teamsRunning && (teamsCaptureActive || explicitCallWindow)
+  );
+  const detectionReason = !inActiveCall
+    ? ""
+    : teamsCaptureActive
+    ? "Microsoft Teams live audio capture session active"
+    : "Popped-out Microsoft Teams call window detected";
+
+  return {
+    teamsRunning: Boolean(parsed.teamsRunning || titles.length > 0),
+    teamsMicActive: teamsCaptureActive,
+    renderActive: Boolean(parsed.renderActive),
+    inActiveCall,
+    detectionReason,
+    windowTitles: titles,
+    matchedTitle:
+      explicitCallWindow ||
+      (teamsCaptureActive ? "Microsoft Teams Active Meeting" : ""),
+    checkedAt: new Date().toISOString(),
+  };
 }
 
 async function pollTeamsMonitor() {
@@ -560,8 +692,21 @@ app.on("before-quit", () => {
   isQuitting = true;
 });
 
+app.on("second-instance", () => {
+  focusMainWindow();
+});
+
 app.on("will-quit", () => {
   stopTeamsMonitor();
+  if (teamsProbeProc && !teamsProbeProc.killed) {
+    try {
+      teamsProbeProc.stdin.write("QUIT\n");
+      teamsProbeProc.kill();
+    } catch {
+      // ignore probe cleanup
+    }
+    teamsProbeProc = null;
+  }
   if (backendPollTimer) {
     clearInterval(backendPollTimer);
     backendPollTimer = null;

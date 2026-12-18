@@ -500,7 +500,6 @@ export function LiveMeetingsPage() {
           })
           .catch(() => {});
       }
-      window.metakeetDesktop?.stopTeamsMonitor?.();
       setAuthorizedTrigger(null);
 
       const proc = uploadRes?.processing;
