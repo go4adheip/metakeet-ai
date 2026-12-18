@@ -3,6 +3,7 @@ import {
   Clock,
   Download,
   ExternalLink,
+  Laptop,
   Mic,
   Monitor,
   Pause,
@@ -11,19 +12,25 @@ import {
   Save,
   ShieldCheck,
   Square,
+  Users,
   Video,
 } from "lucide-react";
 import { platformApi } from "../services/api";
+import { usePlatform } from "../context/platformStore";
+import { createMixedParticipantAudioStream } from "../services/desktopAudioCapture";
 import { StatusBadge } from "../components/ui/Common";
 
 export function LiveMeetingsPage() {
+  const { pendingMeetingTrigger, setPendingMeetingTrigger } = usePlatform();
   const [title, setTitle] = useState("");
   const [project, setProject] = useState("");
-  const [captureMode, setCaptureMode] = useState("audio_only"); // audio_only | audio_video
+  const [captureMode, setCaptureMode] = useState("audio_only"); // audio_only | audio_video | teams_participants
   const [consentConfirmed, setConsentConfirmed] = useState(false);
   const [teamsStatus, setTeamsStatus] = useState(null);
   const [teamsMeetings, setTeamsMeetings] = useState([]);
   const [syncingTeams, setSyncingTeams] = useState(false);
+  const [authorizedTrigger, setAuthorizedTrigger] = useState(null);
+  const [teamsMonitorState, setTeamsMonitorState] = useState(null);
 
   const [status, setStatus] = useState("Idle"); // Idle | Recording | Paused
   const [seconds, setSeconds] = useState(0);
@@ -31,20 +38,41 @@ export function LiveMeetingsPage() {
   const [audioUrl, setAudioUrl] = useState(null);
   const [downloadName, setDownloadName] = useState("metakeet-capture.webm");
   const [savingPipeline, setSavingPipeline] = useState(false);
+  const [liveSegments, setLiveSegments] = useState([]);
+  const [liveTranscribing, setLiveTranscribing] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
 
   const recorderRef = useRef(null);
   const streamRef = useRef(null);
+  const cleanupStreamRef = useRef(null);
+  const liveChunkTimerRef = useRef(null);
+  const liveChunkRecorderRef = useRef(null);
+  const liveActiveRef = useRef(false);
   const chunksRef = useRef([]);
   const timerRef = useRef(null);
+  const autoCallActiveRef = useRef(false);
+  const autoStopUploadRef = useRef(false);
+  const isElectronDesktop = Boolean(window.metakeetDesktop?.isElectron);
 
   useEffect(() => {
     platformApi
       .getTeamsStatus()
       .then(setTeamsStatus)
       .catch(() => {});
-  }, []);
+
+    platformApi
+      .listPendingMeetingTriggers()
+      .then((res) => {
+        const firstPending = (res.triggers || []).find(
+          (t) => t.status === "pending" || t.status === "prompted"
+        );
+        if (firstPending && !pendingMeetingTrigger) {
+          setPendingMeetingTrigger(firstPending);
+        }
+      })
+      .catch(() => {});
+  }, [pendingMeetingTrigger, setPendingMeetingTrigger]);
 
   const syncTeamsCalendar = async () => {
     setError("");
@@ -101,6 +129,95 @@ export function LiveMeetingsPage() {
     return [h, m, s].map((v) => String(v).padStart(2, "0")).join(":");
   };
 
+  const stopLiveTranscriptionLoop = () => {
+    liveActiveRef.current = false;
+    if (liveChunkTimerRef.current) {
+      clearTimeout(liveChunkTimerRef.current);
+      liveChunkTimerRef.current = null;
+    }
+    if (
+      liveChunkRecorderRef.current &&
+      liveChunkRecorderRef.current.state !== "inactive"
+    ) {
+      try {
+        liveChunkRecorderRef.current.stop();
+      } catch {
+        // ignore stop errors
+      }
+    }
+    liveChunkRecorderRef.current = null;
+  };
+
+  const runLiveAudioWindow = (sourceStream) => {
+    if (!liveActiveRef.current || !sourceStream) return;
+    const audioTracks = sourceStream.getAudioTracks();
+    if (!audioTracks.length) return;
+
+    const clonedTracks = audioTracks.map((t) => t.clone());
+    const windowStream = new MediaStream(clonedTracks);
+    const windowChunks = [];
+
+    let snippetRec;
+    try {
+      snippetRec = new MediaRecorder(windowStream);
+    } catch {
+      clonedTracks.forEach((t) => t.stop());
+      return;
+    }
+
+    liveChunkRecorderRef.current = snippetRec;
+    snippetRec.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) windowChunks.push(ev.data);
+    };
+
+    snippetRec.onstop = async () => {
+      clonedTracks.forEach((t) => t.stop());
+      const blob = new Blob(windowChunks, {
+        type: snippetRec.mimeType || "audio/webm",
+      });
+      if (blob.size > 1024) {
+        setLiveTranscribing(true);
+        try {
+          const form = new FormData();
+          form.append("audio", blob, `live-chunk-${Date.now()}.webm`);
+          form.append("language", "en-IN");
+          const res = await platformApi.transcribeAudioFile(form);
+          const clean = String(res?.text || "").trim();
+          if (clean) {
+            const stamp = new Date().toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+              second: "2-digit",
+            });
+            setLiveSegments((prev) => [
+              ...prev,
+              {
+                id: `live_${Date.now()}`,
+                time: stamp,
+                speaker: "Speaker",
+                text: clean,
+              },
+            ]);
+          }
+        } catch {
+          // Non-fatal: full master recording is still preserved for post-call STT
+        } finally {
+          setLiveTranscribing(false);
+        }
+      }
+      if (liveActiveRef.current) {
+        runLiveAudioWindow(sourceStream);
+      }
+    };
+
+    snippetRec.start();
+    liveChunkTimerRef.current = setTimeout(() => {
+      if (snippetRec.state === "recording") {
+        snippetRec.stop();
+      }
+    }, 9000);
+  };
+
   const startCapture = async () => {
     setError("");
     setFeedback("");
@@ -111,30 +228,30 @@ export function LiveMeetingsPage() {
 
     try {
       chunksRef.current = [];
+      setLiveSegments([]);
       setRecordedBlob(null);
       setAudioUrl(null);
       setSeconds(0);
 
       let stream;
-      if (captureMode === "audio_video") {
-        if (!navigator.mediaDevices?.getDisplayMedia) {
-          throw new Error("Screen capture is not supported in this browser.");
-        }
-        const displayStream = await navigator.mediaDevices.getDisplayMedia({
-          video: true,
-          audio: true,
+      let stopCleanup = null;
+      if (captureMode === "teams_participants" || captureMode === "audio_video") {
+        const mixed = await createMixedParticipantAudioStream({
+          includeVideo: captureMode === "audio_video",
         });
-        const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream = new MediaStream([
-          ...displayStream.getVideoTracks(),
-          ...displayStream.getAudioTracks(),
-          ...micStream.getAudioTracks(),
-        ]);
+        stream = mixed.stream;
+        stopCleanup = mixed.stopAll;
+        if (!mixed.hasSystemAudio) {
+          setFeedback(
+            "Capturing microphone audio (no system audio track detected from Teams/display)."
+          );
+        }
       } else {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       }
 
       streamRef.current = stream;
+      cleanupStreamRef.current = stopCleanup;
       const recorder = new MediaRecorder(stream);
       recorderRef.current = recorder;
 
@@ -150,14 +267,25 @@ export function LiveMeetingsPage() {
           setRecordedBlob(blob);
           setAudioUrl(URL.createObjectURL(blob));
           setDownloadName(`metakeet-capture-${Date.now()}.webm`);
+          if (autoStopUploadRef.current) {
+            autoStopUploadRef.current = false;
+            uploadRecordingAndRunMom(blob);
+          }
         }
-        stream.getTracks().forEach((t) => t.stop());
+        if (cleanupStreamRef.current) {
+          cleanupStreamRef.current();
+          cleanupStreamRef.current = null;
+        } else {
+          stream.getTracks().forEach((t) => t.stop());
+        }
         streamRef.current = null;
       };
 
       recorder.start();
       setStatus("Recording");
       timerRef.current = setInterval(() => setSeconds((s) => s + 1), 1000);
+      liveActiveRef.current = true;
+      runLiveAudioWindow(stream);
     } catch (err) {
       setError(err.message || "Unable to access microphone or screen capture.");
       setStatus("Idle");
@@ -168,6 +296,7 @@ export function LiveMeetingsPage() {
     if (recorderRef.current?.state === "recording") {
       recorderRef.current.pause();
       clearInterval(timerRef.current);
+      stopLiveTranscriptionLoop();
       setStatus("Paused");
     }
   };
@@ -176,46 +305,68 @@ export function LiveMeetingsPage() {
     if (recorderRef.current?.state === "paused") {
       recorderRef.current.resume();
       timerRef.current = setInterval(() => setSeconds((s) => s + 1), 1000);
+      liveActiveRef.current = true;
+      runLiveAudioWindow(streamRef.current);
       setStatus("Recording");
     }
   };
 
   const stopCapture = () => {
     clearInterval(timerRef.current);
+    stopLiveTranscriptionLoop();
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
       recorderRef.current.stop();
     }
     setStatus("Idle");
   };
 
-  const saveMeetingAndRecording = async () => {
-    if (!recordedBlob) return;
+  const uploadRecordingAndRunMom = async (blobOverride = null) => {
+    const targetBlob = blobOverride || recordedBlob;
+    if (!targetBlob) return;
     setError("");
     setFeedback("Saving recording and running Faster-Whisper + Ollama AI pipeline...");
     setSavingPipeline(true);
     try {
       const mtgRes = await platformApi.createMeeting({
-        title: title.trim() || `Meeting (${new Date().toLocaleString()})`,
+        title:
+          title.trim() ||
+          authorizedTrigger?.title ||
+          `Meeting (${new Date().toLocaleString()})`,
         project: project.trim(),
         durationMinutes: Math.max(1, Math.round(seconds / 60)),
         status: "Completed",
         captureMode,
+        teamsMeetingId: authorizedTrigger?.graphEventId || "",
         participants: [{ displayName: "Local Host", consentConfirmed: true }],
       });
 
       const form = new FormData();
       form.append(
         "media",
-        recordedBlob,
+        targetBlob,
         `meeting-${Date.now()}.webm`
       );
       form.append("meetingId", mtgRes.meeting.id);
-      form.append("recordingType", captureMode);
+      form.append(
+        "recordingType",
+        captureMode === "audio_video" ? "audio_video" : "audio_only"
+      );
       form.append("durationSeconds", String(seconds));
       form.append("consentConfirmed", "true");
       form.append("language", "en-IN");
 
       const uploadRes = await platformApi.uploadRecording(form);
+      if (authorizedTrigger?.id && !String(authorizedTrigger.id).startsWith("local_")) {
+        platformApi
+          .updateMeetingTriggerStatus(authorizedTrigger.id, {
+            status: "completed",
+            meetingId: mtgRes.meeting.id,
+          })
+          .catch(() => {});
+      }
+      window.metakeetDesktop?.stopTeamsMonitor?.();
+      setAuthorizedTrigger(null);
+
       const proc = uploadRes?.processing;
       const summaryParts = [];
       if (proc?.transcriptSaved && !proc?.noSpeechDetected) {
@@ -253,6 +404,91 @@ export function LiveMeetingsPage() {
     }
   };
 
+  const saveMeetingAndRecording = () => uploadRecordingAndRunMom(null);
+
+  const authorizeAndLaunchTeams = async (triggerPayload) => {
+    setError("");
+    const activeTrig = triggerPayload || pendingMeetingTrigger;
+    if (!activeTrig) return;
+
+    setTitle(activeTrig.title || "Scheduled Microsoft Teams Meeting");
+    setConsentConfirmed(true);
+    setCaptureMode("teams_participants");
+    setAuthorizedTrigger(activeTrig);
+    setPendingMeetingTrigger(null);
+
+    if (activeTrig.id && !String(activeTrig.id).startsWith("local_")) {
+      platformApi
+        .updateMeetingTriggerStatus(activeTrig.id, { status: "accepted" })
+        .catch(() => {});
+    }
+
+    if (window.metakeetDesktop?.launchTeamsMeeting) {
+      const res = await window.metakeetDesktop.launchTeamsMeeting({
+        joinUrl: activeTrig.joinUrl,
+        title: activeTrig.title,
+      });
+      if (res?.launched) {
+        setFeedback(
+          `Opened Microsoft Teams for "${activeTrig.title}". Join the meeting in Teams — METAKEET AI is monitoring call status to capture all participants' audio.`
+        );
+      } else {
+        setError(res?.error || "Could not launch Microsoft Teams desktop app.");
+      }
+    } else if (activeTrig.joinUrl) {
+      window.open(activeTrig.joinUrl, "_blank", "noopener,noreferrer");
+      setFeedback(
+        `Opened meeting link for "${activeTrig.title}". Start All-Participant Audio Capture once inside the call.`
+      );
+    }
+  };
+
+  const dismissTrigger = async () => {
+    if (
+      pendingMeetingTrigger?.id &&
+      !String(pendingMeetingTrigger.id).startsWith("local_")
+    ) {
+      platformApi
+        .updateMeetingTriggerStatus(pendingMeetingTrigger.id, { status: "dismissed" })
+        .catch(() => {});
+    }
+    setPendingMeetingTrigger(null);
+  };
+
+  useEffect(() => {
+    if (!window.metakeetDesktop?.onTeamsMonitorUpdate) return undefined;
+    return window.metakeetDesktop.onTeamsMonitorUpdate((snap) => {
+      setTeamsMonitorState(snap);
+      if (snap.inActiveCall && !autoCallActiveRef.current) {
+        autoCallActiveRef.current = true;
+        if (authorizedTrigger && status === "Idle") {
+          setConsentConfirmed(true);
+          setCaptureMode("teams_participants");
+          startCapture();
+          if (
+            authorizedTrigger.id &&
+            !String(authorizedTrigger.id).startsWith("local_")
+          ) {
+            platformApi
+              .updateMeetingTriggerStatus(authorizedTrigger.id, { status: "recording" })
+              .catch(() => {});
+          }
+          setFeedback(
+            `Active Teams call detected (${snap.matchedTitle || "Meeting"}) — recording all participants' audio.`
+          );
+        }
+      } else if (!snap.inActiveCall && autoCallActiveRef.current) {
+        autoCallActiveRef.current = false;
+        if (status === "Recording" && authorizedTrigger) {
+          autoStopUploadRef.current = true;
+          stopCapture();
+          setFeedback("Teams call ended — finalizing transcript and MOM...");
+        }
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authorizedTrigger, status]);
+
   return (
     <div className="live-page">
       <div className="page-heading">
@@ -277,14 +513,65 @@ export function LiveMeetingsPage() {
         />
       </div>
 
+      {pendingMeetingTrigger && (
+        <div className="content-card mb-20">
+          <div className="card-heading">
+            <div>
+              <h3>Scheduled Teams Meeting Triggered ({pendingMeetingTrigger.source})</h3>
+              <p>
+                <strong>{pendingMeetingTrigger.title}</strong>
+                {pendingMeetingTrigger.startTime
+                  ? ` · ${new Date(pendingMeetingTrigger.startTime).toLocaleString()}`
+                  : ""}
+              </p>
+            </div>
+            <StatusBadge label="Authorization Required" variant="warning" />
+          </div>
+          <p className="mb-16">
+            METAKEET AI will open Microsoft Teams on your laptop, monitor when you join,
+            and capture all participants&apos; audio (system loopback + mic). It will never
+            auto-join without your authorization.
+          </p>
+          <div className="header-actions">
+            <button
+              type="button"
+              className="primary-button"
+              onClick={() => authorizeAndLaunchTeams(pendingMeetingTrigger)}
+            >
+              <Video size={14} /> Authorize: Open Teams & Monitor Call
+            </button>
+            <button type="button" className="secondary-button" onClick={dismissTrigger}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {(isElectronDesktop || teamsMonitorState?.monitoring) && (
+        <div className="info-banner mb-20">
+          <Laptop size={16} />
+          <span>
+            <strong>Windows Desktop Companion Active:</strong> WASAPI system loopback
+            enabled for all-participant Teams audio capture.{" "}
+            {teamsMonitorState?.monitoring
+              ? teamsMonitorState.inActiveCall
+                ? `In active Teams call (${teamsMonitorState.matchedTitle}).`
+                : teamsMonitorState.teamsRunning
+                ? "Teams desktop open — waiting for call join."
+                : "Monitoring for Microsoft Teams window..."
+              : "Use 'Open in Teams Desktop' or n8n automation triggers to start call monitoring."}
+          </span>
+        </div>
+      )}
+
       <div className="info-banner mb-20">
         <ShieldCheck size={16} />
         <span>
           <strong>Microsoft Teams Media Boundary:</strong> Local microphone capture
-          records only your device audio. Capturing all remote Microsoft Teams
-          participants requires official Microsoft 365 tenant authorization and
-          supported Graph / Cloud Media integration configured in{" "}
-          <strong>Integrations</strong>.
+          records only your device audio. Select{" "}
+          <strong>All Teams Participants (System Audio + Mic)</strong> in the Windows
+          Desktop Companion (or share system/tab audio in browser) to capture remote
+          participants.
         </span>
       </div>
 
@@ -364,13 +651,31 @@ export function LiveMeetingsPage() {
                     <td>{m.startTime ? new Date(m.startTime).toLocaleString() : "—"}</td>
                     <td>{m.attendees?.length || 0}</td>
                     <td>
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        onClick={() => importMeeting(m)}
-                      >
-                        Import to PostgreSQL
-                      </button>
+                      <div className="header-actions">
+                        <button
+                          type="button"
+                          className="primary-button"
+                          onClick={() =>
+                            authorizeAndLaunchTeams({
+                              id: `local_${m.graphEventId}`,
+                              graphEventId: m.graphEventId,
+                              title: m.title,
+                              joinUrl: m.joinUrl,
+                              startTime: m.startTime,
+                              source: "calendar",
+                            })
+                          }
+                        >
+                          <Video size={14} /> Open in Teams Desktop
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          onClick={() => importMeeting(m)}
+                        >
+                          Import to PostgreSQL
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -418,6 +723,14 @@ export function LiveMeetingsPage() {
           </button>
           <button
             type="button"
+            className={`mode-tab ${captureMode === "teams_participants" ? "active" : ""}`}
+            onClick={() => setCaptureMode("teams_participants")}
+            disabled={status !== "Idle"}
+          >
+            <Users size={15} /> All Teams Participants (System Audio + Mic)
+          </button>
+          <button
+            type="button"
             className={`mode-tab ${captureMode === "audio_video" ? "active" : ""}`}
             onClick={() => setCaptureMode("audio_video")}
             disabled={status !== "Idle"}
@@ -442,8 +755,10 @@ export function LiveMeetingsPage() {
           <div className="recording-information">
             <h3>{status === "Idle" ? "Ready to capture" : `Capture ${status}`}</h3>
             <p>
-              {captureMode === "audio_video"
-                ? "Captures permitted screen/window video + microphone."
+              {captureMode === "teams_participants"
+                ? "Captures Windows system loopback audio (all Teams participants) + microphone."
+                : captureMode === "audio_video"
+                ? "Captures permitted screen/window video + system audio + microphone."
                 : "Captures local microphone input."}
             </p>
           </div>
@@ -480,6 +795,39 @@ export function LiveMeetingsPage() {
             </>
           )}
         </div>
+
+        {(status === "Recording" || liveSegments.length > 0) && (
+          <div className="content-card mt-16">
+            <div className="card-heading">
+              <div>
+                <h3>Live Meeting Transcription (Faster-Whisper)</h3>
+                <p>
+                  Streaming 9-second audio windows without interrupting Microsoft
+                  Teams; full recording is processed for MOM on stop.
+                </p>
+              </div>
+              <StatusBadge
+                label={liveTranscribing ? "Transcribing..." : "Live STT Active"}
+                variant={liveTranscribing ? "blue" : "success"}
+              />
+            </div>
+            {liveSegments.length === 0 ? (
+              <p className="muted">Listening for speech...</p>
+            ) : (
+              <div className="notes-list">
+                {liveSegments.map((seg) => (
+                  <div className="note-card" key={seg.id}>
+                    <div className="note-head">
+                      <strong>{seg.speaker}</strong>
+                      <span>{seg.time}</span>
+                    </div>
+                    <p>{seg.text}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {audioUrl && status === "Idle" && (
           <div className="audio-playback-row mt-16">

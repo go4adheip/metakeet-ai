@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { PlatformContext } from "./platformStore";
-import { platformApi } from "../services/api";
+import { getApiBaseUrl, platformApi } from "../services/api";
 
 export function PlatformProvider({ children }) {
   const [activePage, setActivePage] = useState(() => {
@@ -17,6 +17,7 @@ export function PlatformProvider({ children }) {
   const [authLoading, setAuthLoading] = useState(true);
   const [health, setHealth] = useState({ status: "checking", postgresql: null });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [pendingMeetingTrigger, setPendingMeetingTrigger] = useState(null);
 
   const checkHealth = useCallback(async () => {
     try {
@@ -53,11 +54,29 @@ export function PlatformProvider({ children }) {
     };
   }, [checkHealth]);
 
+  // Sync auth session to Electron desktop companion for background trigger polling
+  useEffect(() => {
+    if (!window.metakeetDesktop?.setAuthSession) return;
+    window.metakeetDesktop.setAuthSession({
+      apiBaseUrl: getApiBaseUrl(),
+      token: user ? platformApi.token || "" : "",
+    });
+  }, [user]);
+
   // Listen to Electron global shortcut Ctrl+Shift+Space to jump directly to Universal Voice-to-Text
   useEffect(() => {
     if (!window.metakeetDesktop?.onGlobalDictationTrigger) return undefined;
     return window.metakeetDesktop.onGlobalDictationTrigger(() => {
       setActivePage("Universal Voice-to-Text");
+    });
+  }, []);
+
+  // Listen to n8n / Desktop Companion upcoming meeting triggers
+  useEffect(() => {
+    if (!window.metakeetDesktop?.onIncomingMeetingTrigger) return undefined;
+    return window.metakeetDesktop.onIncomingMeetingTrigger((trigger) => {
+      setPendingMeetingTrigger(trigger);
+      setActivePage("Live Meeting Intelligence");
     });
   }, []);
 
@@ -105,6 +124,8 @@ export function PlatformProvider({ children }) {
         signOut,
         mobileMenuOpen,
         setMobileMenuOpen,
+        pendingMeetingTrigger,
+        setPendingMeetingTrigger,
       }}
     >
       {children}

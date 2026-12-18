@@ -17,6 +17,7 @@ import emailCenterRoutes from "./modules/emailCenter/emailCenter.routes.js";
 import companyRoutes from "./modules/company/company.routes.js";
 import integrationsRoutes from "./modules/integrations/integrations.routes.js";
 import teamsGraphRoutes from "./modules/integrations/teamsGraph.routes.js";
+import automationRoutes from "./modules/automation/automation.routes.js";
 
 export function createApp() {
   const app = express();
@@ -99,6 +100,7 @@ export function createApp() {
   app.use("/api/company", companyRoutes);
   app.use("/api/integrations", integrationsRoutes);
   app.use("/api/teams", teamsGraphRoutes);
+  app.use("/api/automation", automationRoutes);
 
   app.use((req, res) => {
     res.status(404).json({ error: "Not found", path: req.originalUrl });

@@ -195,7 +195,13 @@ export function IntegrationsPage() {
             />
             {teamsStatus.connectedAccountEmail && (
               <StatusBadge
-                label={`Connected: ${teamsStatus.connectedAccountEmail}`}
+                label={`Connected: ${teamsStatus.connectedAccountEmail}${
+                  teamsStatus.connectedAccountType === "personal"
+                    ? " (Personal Outlook)"
+                    : teamsStatus.connectedAccountType === "workspace"
+                    ? " (Official M365)"
+                    : ""
+                }`}
                 variant="success"
               />
             )}
@@ -203,13 +209,29 @@ export function IntegrationsPage() {
 
           <div className="info-banner mb-16">
             <span>
-              {teamsStatus.allowPersonalAccounts ? (
+              {teamsStatus.connected ? (
+                teamsStatus.connectedAccountType === "personal" ? (
+                  <>
+                    <strong>Personal Outlook Account Connected:</strong> Calendar read
+                    access is active, but Microsoft Graph Teams online-meeting and
+                    transcript APIs (<code>OnlineMeetings.Read</code>,{" "}
+                    <code>OnlineMeetingTranscript.Read.All</code>) are only supported on
+                    official Microsoft 365 work/school accounts.
+                  </>
+                ) : (
+                  <>
+                    <strong>Official Microsoft 365 Account Connected:</strong> Authorized
+                    for Microsoft Graph calendar, Teams online meetings, and meeting
+                    transcript synchronization.
+                  </>
+                )
+              ) : teamsStatus.allowPersonalAccounts ? (
                 <>
-                  <strong>Personal Email Access Enabled:</strong> You can sign in and
-                  connect Teams using your personal email address (Outlook, Hotmail, Live,
-                  or Gmail). Only <code>AZURE_CLIENT_ID</code> and{" "}
-                  <code>AZURE_CLIENT_SECRET</code> (from an Azure App Registration with
-                  Personal Microsoft accounts enabled) are needed for Microsoft OAuth.
+                  <strong>Personal Email Access Enabled:</strong> Personal Outlook/Hotmail
+                  accounts can connect for Calendar sync only, while official Microsoft
+                  365 work/school accounts support full Teams Meetings &amp; Graph
+                  Transcripts (when <code>AZURE_TENANT_ID</code> is set to your company
+                  Entra Tenant ID).
                 </>
               ) : (
                 <>
@@ -224,6 +246,17 @@ export function IntegrationsPage() {
               )}
             </span>
           </div>
+
+          {teamsStatus.oauthRequired && (
+            <div className="info-banner mb-16">
+              <span>
+                <strong>Step Remaining — Authorize Microsoft Account:</strong> Server
+                Azure credentials are already set. Click <strong>Connect OAuth</strong>{" "}
+                on the <strong>Microsoft Teams (M365)</strong> card below to sign in,
+                resolve the pending connection, and sync calendar meetings.
+              </span>
+            </div>
+          )}
 
           {teamsStatus.missingEnvVars?.length > 0 && (
             <div className="info-banner mb-16">

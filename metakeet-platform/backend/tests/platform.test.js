@@ -23,6 +23,10 @@ import {
   checkSttWorkerHealth,
   requestFasterWhisperTranscription,
 } from "../src/services/sttClient.service.js";
+import {
+  filterUpcomingMeetings,
+  notifyMomReadyWebhook,
+} from "../src/modules/automation/automation.routes.js";
 
 let server;
 let baseUrl;
@@ -446,5 +450,91 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
     const serialized = JSON.stringify(status);
     assert.equal(serialized.includes("super-secret"), false);
     assert.equal(serialized.includes("stt.internal.example"), false);
+  });
+
+  it("filters upcoming Teams meetings and secures n8n automation triggers and MOM webhooks", async () => {
+    const now = Date.parse("2026-12-18T10:00:00Z");
+    const meetings = [
+      {
+        graphEventId: "past",
+        title: "Old Standup",
+        startTime: "2026-12-18T08:00:00Z",
+        endTime: "2026-12-18T08:30:00Z",
+        joinUrl: "https://teams.microsoft.com/l/meetup-join/past",
+      },
+      {
+        graphEventId: "soon",
+        title: "Architecture Review",
+        startTime: "2026-12-18T10:08:00Z",
+        endTime: "2026-12-18T10:45:00Z",
+        joinUrl: "https://teams.microsoft.com/l/meetup-join/soon",
+      },
+      {
+        graphEventId: "no-link",
+        title: "In-person Sync",
+        startTime: "2026-12-18T10:05:00Z",
+        endTime: "2026-12-18T10:25:00Z",
+        joinUrl: "",
+      },
+      {
+        graphEventId: "later",
+        title: "Afternoon Planning",
+        startTime: "2026-12-18T12:00:00Z",
+        endTime: "2026-12-18T12:30:00Z",
+        joinUrl: "https://teams.microsoft.com/l/meetup-join/later",
+      },
+    ];
+
+    const upcoming = filterUpcomingMeetings(meetings, { nowMs: now, windowMinutes: 15 });
+    assert.equal(upcoming.length, 1);
+    assert.equal(upcoming[0].graphEventId, "soon");
+
+    const unauthAuto = await fetch(`${baseUrl}/api/automation/triggers/pending`);
+    assert.equal(unauthAuto.status, 401);
+
+    const prevWebhook = env.n8nMomWebhookUrl;
+    try {
+      let receivedEvent = null;
+      const hookServer = http.createServer((req, res) => {
+        let body = "";
+        req.on("data", (c) => {
+          body += c;
+        });
+        req.on("end", () => {
+          receivedEvent = JSON.parse(body || "{}");
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+        });
+      });
+      await new Promise((resolve) => hookServer.listen(0, "127.0.0.1", resolve));
+      const { port } = hookServer.address();
+      try {
+        env.n8nMomWebhookUrl = `http://127.0.0.1:${port}/webhook/metakeet-mom-ready`;
+        const delivery = await notifyMomReadyWebhook({
+          meetingId: "m_123",
+          meetingTitle: "Architecture Review",
+          summarySaved: true,
+        });
+        assert.equal(delivery.sent, true);
+        assert.equal(receivedEvent?.event, "meeting.mom.ready");
+        assert.equal(receivedEvent?.meetingTitle, "Architecture Review");
+      } finally {
+        await new Promise((resolve) => hookServer.close(resolve));
+      }
+    } finally {
+      env.n8nMomWebhookUrl = prevWebhook;
+    }
+  });
+
+  it("distinguishes dedicated M365 tenant scopes from personal MSA scopes in authorize-url", () => {
+    assert.equal(isGenericMicrosoftTenant("common"), true);
+    assert.equal(
+      isGenericMicrosoftTenant("22222222-3333-4444-5555-666666666666"),
+      false
+    );
+    assert.equal(
+      env.microsoftRedirectUri.endsWith("/api/integrations/microsoft/callback"),
+      true
+    );
   });
 });

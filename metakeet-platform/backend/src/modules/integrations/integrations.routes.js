@@ -13,6 +13,10 @@ import {
   normalizeDomain,
   validateWorkspaceMicrosoftAccount,
 } from "./microsoftWorkspaceAuth.js";
+import {
+  fetchTeamsCalendarMeetings,
+  upsertTeamsMeetingInDb,
+} from "./teamsGraph.service.js";
 
 const router = Router();
 const MS_PROVIDERS = new Set(["int_teams", "int_m365", "int_outlook"]);
@@ -49,11 +53,13 @@ function buildAuthorizeCheck(
     if (!clientId) missing.push("AZURE_CLIENT_ID");
     if (!env.azureClientSecret) missing.push("AZURE_CLIENT_SECRET");
 
+    const dedicatedTenant =
+      Boolean(tenantId) && !isGenericMicrosoftTenant(tenantId);
     const scopes =
       providerKey === "int_outlook"
         ? "openid profile offline_access User.Read Mail.Send Mail.ReadWrite"
         : providerKey === "int_teams"
-        ? allowPersonal
+        ? allowPersonal && !dedicatedTenant
           ? "openid profile offline_access User.Read Calendars.Read"
           : "openid profile offline_access User.Read Calendars.Read OnlineMeetings.Read OnlineMeetingTranscript.Read.All"
         : "openid profile offline_access User.Read";
@@ -175,7 +181,12 @@ router.put(
 
       const { rows } = await pool.query(
         `UPDATE integrations
-         SET config_json = $3, status = 'Configuration Saved (OAuth Pending)', updated_at = NOW()
+         SET config_json = $3,
+             status = CASE
+               WHEN token_encrypted IS NOT NULL AND status = 'Connected' THEN 'Connected'
+               ELSE 'Configuration Saved (OAuth Pending)'
+             END,
+             updated_at = NOW()
          WHERE company_id = $1 AND provider_key = $2
          RETURNING provider_key AS id, name, category, status, config_json AS config`,
         [req.companyId, req.params.providerKey, JSON.stringify(config)]
@@ -281,7 +292,11 @@ router.get("/microsoft/callback", async (req, res, next) => {
     );
     const tokens = await tokenRes.json();
     if (!tokenRes.ok || !tokens.access_token) {
-      throw new HttpError(400, tokens.error_description || "Microsoft token exchange failed.");
+      return res.redirect(
+        `${targetOrigin}/?oauthError=${encodeURIComponent(
+          tokens.error_description || tokens.error || "Microsoft token exchange failed."
+        )}&provider=${encodeURIComponent(parsed.providerKey)}`
+      );
     }
 
     const claims = decodeJwtClaims(tokens.id_token);
@@ -337,12 +352,14 @@ router.get("/microsoft/callback", async (req, res, next) => {
       expires_at: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
       connected_email: validation.email,
       connected_name: profile.displayName || claims.name || "",
+      account_type: validation.accountType,
       tenant_id: claims.tid || tenantId,
     };
 
     const nextConfig = {
       ...cfg,
       connectedAccountEmail: validation.email,
+      connectedAccountType: validation.accountType,
     };
 
     await pool.query(
@@ -357,23 +374,53 @@ router.get("/microsoft/callback", async (req, res, next) => {
       ]
     );
 
+    if (parsed.providerKey === "int_teams") {
+      try {
+        const calendarMeetings = await fetchTeamsCalendarMeetings(tokens.access_token, {
+          daysBack: 7,
+          daysAhead: 14,
+          top: 15,
+        });
+        for (const m of calendarMeetings) {
+          await upsertTeamsMeetingInDb({
+            companyId: parsed.companyId,
+            userId: null,
+            graphEventId: m.graphEventId,
+            title: m.title,
+            startTime: m.startTime,
+            durationMinutes: m.durationMinutes,
+            attendees: m.attendees,
+            transcriptData: null,
+          });
+        }
+      } catch {
+        // Non-blocking: OAuth connection still succeeds even if initial calendar sync has 0 meetings
+      }
+    }
+
     await writeAuditLog({
       companyId: parsed.companyId,
       actorName: validation.email,
       actorRole: "OAuth",
       action: "MICROSOFT_OAUTH_CONNECTED",
       target: parsed.providerKey,
-      detail: `Verified workspace account ${validation.email}`,
+      detail: `Verified ${validation.accountType} account ${validation.email}`,
       ipAddress: req.ip,
     });
 
     res.redirect(
       `${targetOrigin}/?oauthConnected=${encodeURIComponent(
         parsed.providerKey
-      )}&email=${encodeURIComponent(validation.email)}`
+      )}&email=${encodeURIComponent(validation.email)}&accountType=${encodeURIComponent(
+        validation.accountType
+      )}`
     );
   } catch (err) {
-    next(err);
+    return res.redirect(
+      `${targetOrigin}/?oauthError=${encodeURIComponent(
+        err?.message || "Microsoft OAuth callback failed."
+      )}`
+    );
   }
 });
 
@@ -504,7 +551,7 @@ router.post(
         `UPDATE integrations
          SET status = 'Not Connected',
              token_encrypted = NULL,
-             config_json = COALESCE(config_json, '{}'::jsonb) - 'connectedAccountEmail',
+             config_json = COALESCE(config_json, '{}'::jsonb) - 'connectedAccountEmail' - 'connectedAccountType',
              updated_at = NOW()
          WHERE company_id = $1 AND provider_key = $2
          RETURNING provider_key AS id, name, category, status`,

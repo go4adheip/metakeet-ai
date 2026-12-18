@@ -5,8 +5,10 @@ import { authenticate } from "../../middleware/auth.js";
 import { HttpError } from "../../middleware/errorHandler.js";
 import { writeAuditLog } from "../../services/audit.js";
 import {
+  extractEmailDomain,
   isGenericMicrosoftTenant,
   normalizeDomain,
+  PERSONAL_EMAIL_DOMAINS,
 } from "./microsoftWorkspaceAuth.js";
 import {
   fetchLatestTeamsTranscript,
@@ -23,9 +25,13 @@ router.get("/status", async (req, res, next) => {
   try {
     const [intRes, compRes, syncCountRes] = await Promise.all([
       pool.query(
-        `SELECT provider_key AS id, status, config_json AS config, updated_at AS "updatedAt"
+        `SELECT provider_key AS id, status,
+                (token_encrypted IS NOT NULL) AS "hasToken",
+                config_json AS config,
+                updated_at AS "updatedAt"
          FROM integrations
-         WHERE company_id = $1 AND provider_key = 'int_teams' LIMIT 1`,
+         WHERE company_id = $1 AND provider_key IN ('int_teams', 'int_m365')
+         ORDER BY CASE WHEN provider_key = 'int_teams' THEN 0 ELSE 1 END`,
         [req.companyId]
       ),
       pool.query(
@@ -40,7 +46,9 @@ router.get("/status", async (req, res, next) => {
       ),
     ]);
 
-    const teamsRow = intRes.rows[0];
+    const teamsRow =
+      intRes.rows.find((r) => r.status === "Connected" && r.hasToken) ||
+      intRes.rows[0];
     const cfg = teamsRow?.config || {};
     const comp = compRes.rows[0] || {};
     const allowPersonal = env.allowPersonalMsAccounts;
@@ -49,28 +57,54 @@ router.get("/status", async (req, res, next) => {
       comp.microsoftTenantId ||
       env.azureTenantId ||
       (allowPersonal ? "common" : "");
-    const tenantConfigured =
-      allowPersonal ||
-      (Boolean(effectiveTenantId) && !isGenericMicrosoftTenant(effectiveTenantId));
+    const dedicatedTenantConfigured =
+      Boolean(effectiveTenantId) && !isGenericMicrosoftTenant(effectiveTenantId);
+    const tenantConfigured = allowPersonal || dedicatedTenantConfigured;
     const clientConfigured = Boolean(cfg.clientId || env.azureClientId);
     const secretConfigured = Boolean(env.azureClientSecret);
     const workspaceDomain = normalizeDomain(comp.domain || "");
     const connectedAccountEmail = cfg.connectedAccountEmail || "";
+    const emailDomain = extractEmailDomain(connectedAccountEmail);
+    const connectedAccountType =
+      cfg.connectedAccountType ||
+      (connectedAccountEmail
+        ? PERSONAL_EMAIL_DOMAINS.has(emailDomain)
+          ? "personal"
+          : "workspace"
+        : null);
+    const connected = Boolean(
+      teamsRow?.status === "Connected" && teamsRow?.hasToken
+    );
 
     const missingEnvVars = [];
     if (!tenantConfigured) missingEnvVars.push("AZURE_TENANT_ID");
     if (!clientConfigured) missingEnvVars.push("AZURE_CLIENT_ID");
     if (!secretConfigured) missingEnvVars.push("AZURE_CLIENT_SECRET");
 
+    const effectiveStatus =
+      missingEnvVars.length > 0
+        ? "Configuration Required"
+        : connected
+        ? "Connected"
+        : "OAuth Authorization Required";
+
+    const teamsTranscriptsSupported =
+      connected &&
+      (connectedAccountType === "workspace" || dedicatedTenantConfigured);
+
     res.json({
-      connected: teamsRow?.status === "Connected",
-      status: teamsRow?.status || "Configuration Required",
+      connected,
+      status: effectiveStatus,
+      oauthRequired: missingEnvVars.length === 0 && !connected,
       tenantConfigured,
+      dedicatedTenantConfigured,
       clientConfigured,
       secretConfigured,
       missingEnvVars,
       workspaceDomain,
       connectedAccountEmail,
+      connectedAccountType,
+      teamsTranscriptsSupported,
       workspaceEmailOnly: !allowPersonal,
       allowPersonalAccounts: allowPersonal,
       redirectUri: cfg.redirectUri || env.microsoftRedirectUri,

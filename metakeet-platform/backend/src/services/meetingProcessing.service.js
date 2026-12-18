@@ -5,6 +5,7 @@ import { pool } from "../db/pool.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import { writeAuditLog } from "./audit.js";
 import { requestFasterWhisperTranscription } from "./sttClient.service.js";
+import { notifyMomReadyWebhook } from "../modules/automation/automation.routes.js";
 
 export const summarySchema = z.object({
   overview: z.string().default(""),
@@ -469,6 +470,20 @@ export async function processMeetingPipeline({
     result.warnings.push(
       "No spoken audio was detected in the recording (check microphone input or add transcript lines manually)."
     );
+  }
+
+  if (result.transcriptSaved || result.summarySaved) {
+    await notifyMomReadyWebhook({
+      companyId,
+      meetingId,
+      meetingTitle: meeting.title,
+      transcriptSaved: result.transcriptSaved,
+      segmentCount: result.segmentCount,
+      summarySaved: result.summarySaved,
+      actionItemsCreated: result.actionItemsCreated,
+      emailDraftCreated: result.emailDraftCreated,
+      warnings: result.warnings,
+    });
   }
 
   return result;

@@ -54,3 +54,7 @@ services:
         value: qwen2.5:3b
       - key: OCR_API_URL
         sync: false
+      - key: AUTOMATION_API_KEY
+        sync: false
+      - key: N8N_MOM_WEBHOOK_URL
+        sync: false

@@ -17,6 +17,12 @@ function normalizeApiBase(rawValue) {
 
 const API_BASE = normalizeApiBase(import.meta.env.VITE_API_BASE_URL);
 
+export function getApiBaseUrl() {
+  if (typeof window === "undefined") return API_BASE;
+  if (/^https?:\/\//i.test(API_BASE)) return API_BASE;
+  return `${window.location.origin}${API_BASE.startsWith("/") ? "" : "/"}${API_BASE}`;
+}
+
 export function getBackendOrigin() {
   if (typeof window === "undefined") return "";
   if (/^https?:\/\//i.test(API_BASE)) {
@@ -288,6 +294,29 @@ class PlatformApi {
   importTeamsMeeting(payload) {
     return this.request("/teams/meetings/import", {
       method: "POST",
+      body: payload,
+    });
+  }
+
+  // Desktop Companion & n8n Automation
+  getUpcomingTeamsMeetings(windowMinutes = 15) {
+    return this.request(`/automation/upcoming-meetings?windowMinutes=${windowMinutes}`);
+  }
+
+  listPendingMeetingTriggers() {
+    return this.request("/automation/triggers/pending");
+  }
+
+  createMeetingTrigger(payload) {
+    return this.request("/automation/triggers", {
+      method: "POST",
+      body: payload,
+    });
+  }
+
+  updateMeetingTriggerStatus(id, payload) {
+    return this.request(`/automation/triggers/${id}/status`, {
+      method: "PATCH",
       body: payload,
     });
   }

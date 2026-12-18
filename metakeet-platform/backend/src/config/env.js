@@ -60,10 +60,16 @@ export const env = {
   allowPersonalMsAccounts: process.env.ALLOW_PERSONAL_MS_ACCOUNTS !== "false",
   microsoftRedirectUri:
     process.env.MICROSOFT_REDIRECT_URI ||
-    "http://127.0.0.1:5060/api/integrations/microsoft/callback",
+    (process.env.RENDER_EXTERNAL_URL
+      ? `${stripTrailingSlash(
+          process.env.RENDER_EXTERNAL_URL
+        )}/api/integrations/microsoft/callback`
+      : "http://127.0.0.1:5060/api/integrations/microsoft/callback"),
   googleClientId: process.env.GOOGLE_CLIENT_ID || "",
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
   googleRedirectUri:
     process.env.GOOGLE_REDIRECT_URI ||
     "http://127.0.0.1:5060/api/integrations/google/callback",
+  automationApiKey: process.env.AUTOMATION_API_KEY || "",
+  n8nMomWebhookUrl: stripTrailingSlash(process.env.N8N_MOM_WEBHOOK_URL),
 };
