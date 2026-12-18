@@ -4,6 +4,7 @@ import { env } from "../config/env.js";
 import { pool } from "../db/pool.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import { writeAuditLog } from "./audit.js";
+import { requestFasterWhisperTranscription } from "./sttClient.service.js";
 
 export const summarySchema = z.object({
   overview: z.string().default(""),
@@ -93,28 +94,6 @@ function formatSecondsStamp(sec) {
   return `${m}:${s}`;
 }
 
-async function buildCompanyVocabularyPrompt(companyId) {
-  try {
-    const [usersRes, deptRes] = await Promise.all([
-      pool.query(`SELECT name FROM users WHERE company_id = $1 LIMIT 40`, [companyId]),
-      pool.query(`SELECT name FROM departments WHERE company_id = $1 LIMIT 20`, [companyId]),
-    ]);
-    const terms = [
-      ...usersRes.rows.map((r) => r.name),
-      ...deptRes.rows.map((r) => r.name),
-    ].filter(Boolean);
-    const parts = [
-      "Clear, accurately punctuated workplace speech and meeting transcription.",
-    ];
-    if (terms.length > 0) {
-      parts.push(`Names and departments: ${[...new Set(terms)].join(", ")}.`);
-    }
-    return parts.join(" ");
-  } catch {
-    return "Clear, accurately punctuated workplace speech and meeting transcription.";
-  }
-}
-
 export async function transcribeRecordingFile({
   companyId,
   meetingId,
@@ -132,29 +111,14 @@ export async function transcribeRecordingFile({
     throw new HttpError(404, "Recording media file not found on storage disk.");
   }
 
-  const prompt = await buildCompanyVocabularyPrompt(companyId);
   const bytes = await fs.promises.readFile(filePath);
-  const form = new FormData();
-  form.append(
-    "file",
-    new Blob([bytes], { type: mimeType || "audio/webm" }),
-    fileName || "recording.webm"
-  );
-  form.append("language", String(language || "en").split("-")[0]);
-  form.append("prompt", prompt);
-
-  const upstream = await fetch(`${env.sttApiUrl}/v1/audio/transcriptions`, {
-    method: "POST",
-    headers: env.sttApiKey ? { Authorization: `Bearer ${env.sttApiKey}` } : undefined,
-    body: form,
+  const data = await requestFasterWhisperTranscription({
+    companyId,
+    bytes,
+    mimeType,
+    fileName,
+    language,
   });
-
-  if (!upstream.ok) {
-    const msg = await upstream.text();
-    throw new HttpError(502, `STT service error (${upstream.status}): ${msg}`);
-  }
-
-  const data = await upstream.json();
   const rawSegments = Array.isArray(data.segments) ? data.segments : [];
   let segments = rawSegments
     .filter((s) => s.text && String(s.text).trim())

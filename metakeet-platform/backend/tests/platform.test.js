@@ -1,6 +1,8 @@
+import http from "node:http";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "../src/app.js";
+import { env } from "../src/config/env.js";
 import {
   buildFreeUnlimitedSubscription,
   FREE_UNLIMITED_ENTITLEMENTS,
@@ -13,6 +15,10 @@ import {
 } from "../src/modules/integrations/microsoftWorkspaceAuth.js";
 import { parseLlmSummaryJson } from "../src/services/meetingProcessing.service.js";
 import { getFrontendRedirectOrigin } from "../src/modules/integrations/integrations.routes.js";
+import {
+  checkSttWorkerHealth,
+  requestFasterWhisperTranscription,
+} from "../src/services/sttClient.service.js";
 
 let server;
 let baseUrl;
@@ -233,5 +239,93 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
       body: JSON.stringify({ email: "not-an-email" }),
     });
     assert.equal(res.status, 400);
+  });
+
+  it("normalizes STT URLs and forwards STT_API_KEY cleanly to the worker", async () => {
+    assert.equal(env.sttApiUrl.endsWith("/"), false);
+
+    const prevUrl = env.sttApiUrl;
+    const prevKey = env.sttApiKey;
+    try {
+      env.sttApiUrl = "";
+      await assert.rejects(
+        () =>
+          requestFasterWhisperTranscription({
+            companyId: null,
+            bytes: Buffer.from("audio"),
+          }),
+        (err) => err.status === 412
+      );
+
+      let seenAuth = "";
+      const mockWorker = http.createServer((req, res) => {
+        if (req.url === "/health") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              status: "ok",
+              configured_model: "tiny",
+              ocr_enabled: false,
+              speaker_diarization: false,
+            })
+          );
+          return;
+        }
+        if (req.url === "/v1/audio/transcriptions" && req.method === "POST") {
+          seenAuth = req.headers.authorization || "";
+          req.resume();
+          req.on("end", () => {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                text: "Action item confirmed.",
+                model: "tiny",
+                speaker_diarization: false,
+                segments: [
+                  {
+                    speaker: "Speaker",
+                    start_seconds: 0,
+                    end_seconds: 1.2,
+                    text: "Action item confirmed.",
+                  },
+                ],
+              })
+            );
+          });
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      await new Promise((resolve) => mockWorker.listen(0, "127.0.0.1", resolve));
+      const { port } = mockWorker.address();
+      try {
+        env.sttApiUrl = `http://127.0.0.1:${port}`;
+        env.sttApiKey = "unit-test-stt-secret";
+
+        const health = await checkSttWorkerHealth(2000);
+        assert.equal(health.reachable, true);
+        assert.equal(health.workerHealth?.configured_model, "tiny");
+        assert.equal(health.workerHealth?.speaker_diarization, false);
+
+        const stt = await requestFasterWhisperTranscription({
+          companyId: null,
+          bytes: Buffer.from("RIFFtest"),
+          mimeType: "audio/wav",
+          fileName: "sample.wav",
+          language: "en-US",
+        });
+        assert.equal(seenAuth, "Bearer unit-test-stt-secret");
+        assert.equal(stt.text, "Action item confirmed.");
+        assert.equal(stt.model, "tiny");
+        assert.equal(stt.segments[0].speaker, "Speaker");
+      } finally {
+        await new Promise((resolve) => mockWorker.close(resolve));
+      }
+    } finally {
+      env.sttApiUrl = prevUrl;
+      env.sttApiKey = prevKey;
+    }
   });
 });

@@ -227,6 +227,7 @@ router.post("/screen-ocr", upload.single("frame"), async (req, res, next) => {
 
     const upstream = await fetch(`${env.ocrApiUrl}/extract`, {
       method: "POST",
+      headers: env.sttApiKey ? { Authorization: `Bearer ${env.sttApiKey}` } : undefined,
       body: form,
     });
     if (!upstream.ok) {

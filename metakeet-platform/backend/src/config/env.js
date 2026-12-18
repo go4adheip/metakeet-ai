@@ -7,6 +7,9 @@ const __dirname = path.dirname(__filename);
 
 dotenv.config({ path: path.resolve(__dirname, "../../.env") });
 
+const stripTrailingSlash = (val = "") =>
+  String(val || "").trim().replace(/\/+$/, "");
+
 export const env = {
   host:
     process.env.HOST ||
@@ -26,13 +29,14 @@ export const env = {
     process.env.MEDIA_STORAGE_DIR ||
     path.resolve(__dirname, "../../storage/media"),
   sttProvider: process.env.STT_PROVIDER || "faster-whisper",
-  sttApiUrl: process.env.STT_API_URL || "",
+  sttApiUrl: stripTrailingSlash(process.env.STT_API_URL),
   sttApiKey: process.env.STT_API_KEY || "",
+  sttTimeoutMs: Number(process.env.STT_TIMEOUT_MS) || 120000,
   llmProvider: process.env.LLM_PROVIDER || "ollama",
-  llmApiUrl: process.env.LLM_API_URL || "",
+  llmApiUrl: stripTrailingSlash(process.env.LLM_API_URL),
   llmApiKey: process.env.LLM_API_KEY || "",
   llmModel: process.env.LLM_MODEL || "llama3.1:8b",
-  ocrApiUrl: process.env.OCR_API_URL || "",
+  ocrApiUrl: stripTrailingSlash(process.env.OCR_API_URL),
   azureTenantId: process.env.AZURE_TENANT_ID || "",
   azureClientId: process.env.AZURE_CLIENT_ID || "",
   azureClientSecret: process.env.AZURE_CLIENT_SECRET || "",
