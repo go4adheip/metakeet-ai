@@ -32,6 +32,9 @@ export async function createMixedParticipantAudioStream({
 
   if (AudioCtx && (displayAudioTracks.length > 0 || micAudioTracks.length > 0)) {
     audioCtx = new AudioCtx();
+    if (audioCtx.state === "suspended") {
+      await audioCtx.resume().catch(() => {});
+    }
     const destination = audioCtx.createMediaStreamDestination();
 
     if (displayAudioTracks.length > 0) {

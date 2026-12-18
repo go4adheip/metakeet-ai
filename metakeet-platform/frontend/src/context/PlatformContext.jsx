@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { PlatformContext } from "./platformStore";
 import { getApiBaseUrl, platformApi } from "../services/api";
 
@@ -18,6 +18,22 @@ export function PlatformProvider({ children }) {
   const [health, setHealth] = useState({ status: "checking", postgresql: null });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [pendingMeetingTrigger, setPendingMeetingTrigger] = useState(null);
+  const [teamsMonitorState, setTeamsMonitorState] = useState(null);
+  const [autoCallEvent, setAutoCallEvent] = useState(null);
+  const [autoRecordTeamsCalls, setAutoRecordTeamsCallsState] = useState(() => {
+    if (typeof window === "undefined") return true;
+    const saved = window.localStorage.getItem("metakeet_auto_record_teams");
+    return saved === null ? true : saved === "true";
+  });
+  const prevInCallRef = useRef(false);
+
+  const setAutoRecordTeamsCalls = (enabled) => {
+    const val = Boolean(enabled);
+    setAutoRecordTeamsCallsState(val);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("metakeet_auto_record_teams", String(val));
+    }
+  };
 
   const checkHealth = useCallback(async () => {
     try {
@@ -80,6 +96,31 @@ export function PlatformProvider({ children }) {
     });
   }, []);
 
+  // Continuous background Teams call join/leave monitoring in Electron Desktop Companion
+  useEffect(() => {
+    if (!window.metakeetDesktop?.onTeamsMonitorUpdate) return undefined;
+    window.metakeetDesktop.getTeamsMonitorState?.().then((snap) => {
+      if (snap) {
+        setTeamsMonitorState(snap);
+        prevInCallRef.current = Boolean(snap.inActiveCall);
+      }
+    }).catch(() => {});
+
+    return window.metakeetDesktop.onTeamsMonitorUpdate((snap) => {
+      setTeamsMonitorState(snap);
+      const nowInCall = Boolean(snap?.inActiveCall);
+      if (nowInCall && !prevInCallRef.current && user && autoRecordTeamsCalls) {
+        setAutoCallEvent({
+          detectedAt: Date.now(),
+          matchedTitle: snap.matchedTitle || "Microsoft Teams Meeting",
+          detectionReason: snap.detectionReason || "",
+        });
+        setActivePage("Live Meeting Intelligence");
+      }
+      prevInCallRef.current = nowInCall;
+    });
+  }, [user, autoRecordTeamsCalls]);
+
   const signIn = async (credentials) => {
     const res = await platformApi.login(credentials);
     platformApi.setToken(res.token);
@@ -126,6 +167,11 @@ export function PlatformProvider({ children }) {
         setMobileMenuOpen,
         pendingMeetingTrigger,
         setPendingMeetingTrigger,
+        teamsMonitorState,
+        autoRecordTeamsCalls,
+        setAutoRecordTeamsCalls,
+        autoCallEvent,
+        setAutoCallEvent,
       }}
     >
       {children}

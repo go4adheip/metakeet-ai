@@ -21,7 +21,15 @@ import { createMixedParticipantAudioStream } from "../services/desktopAudioCaptu
 import { StatusBadge } from "../components/ui/Common";
 
 export function LiveMeetingsPage() {
-  const { pendingMeetingTrigger, setPendingMeetingTrigger } = usePlatform();
+  const {
+    pendingMeetingTrigger,
+    setPendingMeetingTrigger,
+    teamsMonitorState,
+    autoRecordTeamsCalls,
+    setAutoRecordTeamsCalls,
+    autoCallEvent,
+    setAutoCallEvent,
+  } = usePlatform();
   const [title, setTitle] = useState("");
   const [project, setProject] = useState("");
   const [captureMode, setCaptureMode] = useState("audio_only"); // audio_only | audio_video | teams_participants
@@ -30,7 +38,6 @@ export function LiveMeetingsPage() {
   const [teamsMeetings, setTeamsMeetings] = useState([]);
   const [syncingTeams, setSyncingTeams] = useState(false);
   const [authorizedTrigger, setAuthorizedTrigger] = useState(null);
-  const [teamsMonitorState, setTeamsMonitorState] = useState(null);
 
   const [status, setStatus] = useState("Idle"); // Idle | Recording | Paused
   const [seconds, setSeconds] = useState(0);
@@ -53,6 +60,7 @@ export function LiveMeetingsPage() {
   const timerRef = useRef(null);
   const autoCallActiveRef = useRef(false);
   const autoStopUploadRef = useRef(false);
+  const callEndConsecutiveIdleRef = useRef(0);
   const isElectronDesktop = Boolean(window.metakeetDesktop?.isElectron);
 
   useEffect(() => {
@@ -218,10 +226,15 @@ export function LiveMeetingsPage() {
     }, 9000);
   };
 
-  const startCapture = async () => {
+  const startCapture = async (options = {}) => {
+    const { forceConsent = false, modeOverride = null, autoTitle = "" } =
+      options && typeof options.preventDefault !== "function" ? options : {};
+    const effectiveConsent = forceConsent || consentConfirmed;
+    const effectiveMode = modeOverride || captureMode;
+
     setError("");
     setFeedback("");
-    if (!consentConfirmed) {
+    if (!effectiveConsent) {
       setError("Participant recording consent must be confirmed before starting capture.");
       return;
     }
@@ -232,12 +245,15 @@ export function LiveMeetingsPage() {
       setRecordedBlob(null);
       setAudioUrl(null);
       setSeconds(0);
+      if (forceConsent) setConsentConfirmed(true);
+      if (modeOverride) setCaptureMode(modeOverride);
+      if (autoTitle && !title.trim()) setTitle(autoTitle);
 
       let stream;
       let stopCleanup = null;
-      if (captureMode === "teams_participants" || captureMode === "audio_video") {
+      if (effectiveMode === "teams_participants" || effectiveMode === "audio_video") {
         const mixed = await createMixedParticipantAudioStream({
-          includeVideo: captureMode === "audio_video",
+          includeVideo: effectiveMode === "audio_video",
         });
         stream = mixed.stream;
         stopCleanup = mixed.stopAll;
@@ -245,6 +261,8 @@ export function LiveMeetingsPage() {
           setFeedback(
             "Capturing microphone audio (no system audio track detected from Teams/display)."
           );
+        } else if (!mixed.hasMicrophoneAudio) {
+          setFeedback("Capturing system/Teams audio (no local microphone track detected).");
         }
       } else {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -456,38 +474,77 @@ export function LiveMeetingsPage() {
   };
 
   useEffect(() => {
-    if (!window.metakeetDesktop?.onTeamsMonitorUpdate) return undefined;
-    return window.metakeetDesktop.onTeamsMonitorUpdate((snap) => {
-      setTeamsMonitorState(snap);
-      if (snap.inActiveCall && !autoCallActiveRef.current) {
-        autoCallActiveRef.current = true;
-        if (authorizedTrigger && status === "Idle") {
-          setConsentConfirmed(true);
-          setCaptureMode("teams_participants");
-          startCapture();
+    const snap = teamsMonitorState;
+    if (!snap) return;
+
+    const timer = setTimeout(() => {
+      if (snap.inActiveCall) {
+        callEndConsecutiveIdleRef.current = 0;
+        if (!autoCallActiveRef.current && status === "Idle" && (authorizedTrigger || autoRecordTeamsCalls)) {
+          autoCallActiveRef.current = true;
+          const detectedTitle =
+            authorizedTrigger?.title ||
+            (snap.matchedTitle && !snap.matchedTitle.includes("Active Audio")
+              ? snap.matchedTitle.replace(/\s*\|\s*Microsoft Teams$/i, "")
+              : "") ||
+            `Microsoft Teams Meeting (${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`;
           if (
-            authorizedTrigger.id &&
+            authorizedTrigger?.id &&
             !String(authorizedTrigger.id).startsWith("local_")
           ) {
             platformApi
               .updateMeetingTriggerStatus(authorizedTrigger.id, { status: "recording" })
               .catch(() => {});
           }
+          startCapture({
+            forceConsent: true,
+            modeOverride: "teams_participants",
+            autoTitle: detectedTitle,
+          });
           setFeedback(
-            `Active Teams call detected (${snap.matchedTitle || "Meeting"}) — recording all participants' audio.`
+            `Active Teams call detected (${snap.matchedTitle || snap.detectionReason || "Meeting"}) — recording Teams system audio + microphone.`
           );
         }
-      } else if (!snap.inActiveCall && autoCallActiveRef.current) {
-        autoCallActiveRef.current = false;
-        if (status === "Recording" && authorizedTrigger) {
+      } else if (autoCallActiveRef.current && status === "Recording") {
+        callEndConsecutiveIdleRef.current += 1;
+        // Require 2 consecutive idle polls (~6s) to avoid stopping on transient Teams window updates
+        if (callEndConsecutiveIdleRef.current >= 2) {
+          autoCallActiveRef.current = false;
+          callEndConsecutiveIdleRef.current = 0;
           autoStopUploadRef.current = true;
           stopCapture();
-          setFeedback("Teams call ended — finalizing transcript and MOM...");
+          setFeedback("Teams call ended — saving audio, transcribing, and generating MOM + email draft...");
         }
       }
-    });
+    }, 0);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authorizedTrigger, status]);
+  }, [teamsMonitorState, authorizedTrigger, status, autoRecordTeamsCalls]);
+
+  useEffect(() => {
+    if (!autoCallEvent) return;
+    const timer = setTimeout(() => {
+      if (status === "Idle" && !autoCallActiveRef.current) {
+        autoCallActiveRef.current = true;
+        callEndConsecutiveIdleRef.current = 0;
+        const detectedTitle =
+          autoCallEvent.matchedTitle && !autoCallEvent.matchedTitle.includes("Active Audio")
+            ? autoCallEvent.matchedTitle.replace(/\s*\|\s*Microsoft Teams$/i, "")
+            : `Microsoft Teams Meeting (${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`;
+        setAutoCallEvent(null);
+        startCapture({
+          forceConsent: true,
+          modeOverride: "teams_participants",
+          autoTitle: detectedTitle,
+        });
+        setFeedback(
+          `Joined Teams call (${autoCallEvent.matchedTitle || "Active Call"}) — automatic audio recording active.`
+        );
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoCallEvent, status]);
 
   return (
     <div className="live-page">
@@ -548,19 +605,31 @@ export function LiveMeetingsPage() {
       )}
 
       {(isElectronDesktop || teamsMonitorState?.monitoring) && (
-        <div className="info-banner mb-20">
-          <Laptop size={16} />
-          <span>
-            <strong>Windows Desktop Companion Active:</strong> WASAPI system loopback
-            enabled for all-participant Teams audio capture.{" "}
-            {teamsMonitorState?.monitoring
-              ? teamsMonitorState.inActiveCall
-                ? `In active Teams call (${teamsMonitorState.matchedTitle}).`
-                : teamsMonitorState.teamsRunning
-                ? "Teams desktop open — waiting for call join."
-                : "Monitoring for Microsoft Teams window..."
-              : "Use 'Open in Teams Desktop' or n8n automation triggers to start call monitoring."}
-          </span>
+        <div className="content-card mb-20">
+          <div className="info-banner mb-12">
+            <Laptop size={16} />
+            <span>
+              <strong>Windows Desktop Companion Active:</strong> WASAPI system loopback
+              enabled for all-participant Teams audio capture.{" "}
+              {teamsMonitorState?.monitoring
+                ? teamsMonitorState.inActiveCall
+                  ? `In active Teams call (${teamsMonitorState.matchedTitle || teamsMonitorState.detectionReason}).`
+                  : teamsMonitorState.teamsRunning
+                  ? "Teams desktop detected — waiting for call join."
+                  : "Background monitor watching for Microsoft Teams calls..."
+                : "Ready to monitor Microsoft Teams calls automatically."}
+            </span>
+          </div>
+          <label className="consent-checkbox-row">
+            <input
+              type="checkbox"
+              checked={autoRecordTeamsCalls}
+              onChange={(e) => setAutoRecordTeamsCalls(e.target.checked)}
+            />
+            <span>
+              Auto-detect active Microsoft Teams calls and automatically record system audio + microphone
+            </span>
+          </label>
         </div>
       )}
 

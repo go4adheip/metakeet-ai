@@ -29,7 +29,9 @@ const seenTriggerIds = new Set();
 let lastTeamsState = {
   monitoring: false,
   teamsRunning: false,
+  teamsMicActive: false,
   inActiveCall: false,
+  detectionReason: "",
   windowTitles: [],
   matchedTitle: "",
   checkedAt: null,
@@ -37,6 +39,8 @@ let lastTeamsState = {
 
 const DESKTOP_AGENT_PORT = Number(process.env.DESKTOP_AGENT_PORT) || 5714;
 const DESKTOP_AGENT_TOKEN = (process.env.DESKTOP_AGENT_TOKEN || "").trim();
+
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
 const IDLE_TEAMS_TITLES = new Set([
   "microsoft teams",
@@ -59,19 +63,32 @@ function convertToTeamsDesktopUri(joinUrl = "") {
   return clean;
 }
 
+function isIdleTeamsTitle(title = "") {
+  const norm = String(title || "").trim().toLowerCase();
+  if (!norm) return true;
+  if (IDLE_TEAMS_TITLES.has(norm)) return true;
+  if (/^(chat|calendar|activity|teams|calls|files|apps|people|notifications|settings|search)\s*\|/i.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
 function isCallWindowTitle(title = "", expectedTitle = "") {
   const norm = String(title || "").trim().toLowerCase();
   if (!norm) return false;
-  if (IDLE_TEAMS_TITLES.has(norm)) return false;
+  if (isIdleTeamsTitle(norm)) return false;
   if (expectedTitle) {
     const cleanExpected = expectedTitle.trim().toLowerCase();
     if (cleanExpected && norm.includes(cleanExpected.slice(0, 18))) {
       return true;
     }
   }
-  if (/^(meeting|call|in call|teams meeting|presenting)/i.test(norm)) return true;
+  if (/^(meeting|meet now|call|in call|teams meeting|presenting|call with)/i.test(norm)) {
+    return true;
+  }
+  if (norm.includes("meeting compact view")) return true;
   // New Teams opens active calls in a separate window titled "<Meeting Subject> | Microsoft Teams"
-  if (norm.includes("| microsoft teams") && !IDLE_TEAMS_TITLES.has(norm)) {
+  if (norm.includes("| microsoft teams")) {
     return true;
   }
   return false;
@@ -82,7 +99,9 @@ function inspectWindowsTeamsState(expectedTitle = "") {
     if (process.platform !== "win32") {
       resolve({
         teamsRunning: false,
+        teamsMicActive: false,
         inActiveCall: false,
+        detectionReason: "",
         windowTitles: [],
         matchedTitle: "",
         checkedAt: new Date().toISOString(),
@@ -91,10 +110,20 @@ function inspectWindowsTeamsState(expectedTitle = "") {
     }
 
     const psScript = [
-      "$procs = Get-Process -Name 'ms-teams','Teams' -ErrorAction SilentlyContinue |",
-      "Where-Object { $_.MainWindowTitle } |",
-      "Select-Object -ExpandProperty MainWindowTitle;",
-      "if ($null -eq $procs) { '[]' } else { @($procs) | ConvertTo-Json -Compress }",
+      "$teamsProcs = @(Get-Process -Name 'ms-teams','Teams' -ErrorAction SilentlyContinue);",
+      "$titles = @($teamsProcs | Where-Object { $_.MainWindowTitle } | Select-Object -ExpandProperty MainWindowTitle);",
+      "$browserTitles = @(Get-Process -Name 'msedge','chrome' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'Microsoft Teams' } | Select-Object -ExpandProperty MainWindowTitle);",
+      "$allTitles = @($titles + $browserTitles | Select-Object -Unique);",
+      "$micActive = $false;",
+      "$micRoot = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone';",
+      "if (Test-Path $micRoot) {",
+      "  $items = Get-ChildItem -Path $micRoot -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match 'MSTeams|ms-teams|Teams' };",
+      "  foreach ($it in $items) {",
+      "    $p = Get-ItemProperty $it.PSPath -ErrorAction SilentlyContinue;",
+      "    if ($p -and $p.LastUsedTimeStart -gt 0 -and $p.LastUsedTimeStop -eq 0) { $micActive = $true; break }",
+      "  }",
+      "}",
+      "@{ teamsRunning = ($teamsProcs.Count -gt 0 -or $browserTitles.Count -gt 0); micActive = $micActive; titles = $allTitles } | ConvertTo-Json -Compress",
     ].join(" ");
 
     execFile(
@@ -105,7 +134,9 @@ function inspectWindowsTeamsState(expectedTitle = "") {
         if (err) {
           resolve({
             teamsRunning: false,
+            teamsMicActive: false,
             inActiveCall: false,
+            detectionReason: "",
             windowTitles: [],
             matchedTitle: "",
             error: err.message,
@@ -113,19 +144,34 @@ function inspectWindowsTeamsState(expectedTitle = "") {
           });
           return;
         }
-        let titles = [];
+        let parsed = { teamsRunning: false, micActive: false, titles: [] };
         try {
-          const parsed = JSON.parse(String(stdout || "[]").trim() || "[]");
-          titles = Array.isArray(parsed) ? parsed : [parsed];
+          parsed = JSON.parse(String(stdout || "{}").trim() || "{}");
         } catch {
-          titles = [];
+          parsed = { teamsRunning: false, micActive: false, titles: [] };
         }
-        const matched = titles.find((t) => isCallWindowTitle(t, expectedTitle)) || "";
+        const titles = Array.isArray(parsed.titles)
+          ? parsed.titles.filter(Boolean)
+          : parsed.titles
+          ? [parsed.titles]
+          : [];
+        const teamsMicActive = Boolean(parsed.micActive);
+        const explicitMatch =
+          titles.find((t) => isCallWindowTitle(t, expectedTitle)) || "";
+        const inActiveCall = Boolean(explicitMatch || (parsed.teamsRunning && teamsMicActive));
+        const detectionReason = teamsMicActive
+          ? "Windows Teams microphone session active"
+          : explicitMatch
+          ? "Active Teams meeting window detected"
+          : "";
+
         resolve({
-          teamsRunning: titles.length > 0,
-          inActiveCall: Boolean(matched),
+          teamsRunning: Boolean(parsed.teamsRunning || titles.length > 0),
+          teamsMicActive,
+          inActiveCall,
+          detectionReason,
           windowTitles: titles,
-          matchedTitle: matched,
+          matchedTitle: explicitMatch || (teamsMicActive ? "Microsoft Teams Active Audio" : ""),
           checkedAt: new Date().toISOString(),
         });
       }
@@ -134,11 +180,15 @@ function inspectWindowsTeamsState(expectedTitle = "") {
 }
 
 async function pollTeamsMonitor() {
+  const prevInCall = Boolean(lastTeamsState.inActiveCall);
   const snapshot = await inspectWindowsTeamsState(activeMonitorTarget?.title || "");
   lastTeamsState = {
     monitoring: Boolean(monitorTimer),
     ...snapshot,
   };
+  if (!prevInCall && snapshot.inActiveCall) {
+    focusMainWindow();
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("metakeet:teams-monitor-update", lastTeamsState);
   }
@@ -153,7 +203,7 @@ function startTeamsMonitor(target = {}) {
   };
   if (monitorTimer) clearInterval(monitorTimer);
   pollTeamsMonitor();
-  monitorTimer = setInterval(pollTeamsMonitor, 4000);
+  monitorTimer = setInterval(pollTeamsMonitor, 3000);
   return { monitoring: true, target: activeMonitorTarget };
 }
 
@@ -360,8 +410,11 @@ function createWindow() {
     },
   });
 
-  const devUrl = process.env.VITE_DEV_URL || "http://127.0.0.1:5174";
-  mainWindow.loadURL(devUrl);
+  const targetUrl =
+    process.env.METAKEET_APP_URL ||
+    process.env.VITE_DEV_URL ||
+    "https://metakeet-ai-web.vercel.app";
+  mainWindow.loadURL(targetUrl);
 
   mainWindow.on("close", (event) => {
     if (!isQuitting && tray) {
@@ -484,6 +537,7 @@ app.whenReady().then(() => {
   registerGlobalDictationShortcut();
   startCompanionHttpServer();
   startBackendTriggerPoller();
+  startTeamsMonitor();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {

@@ -186,8 +186,9 @@
       ]
     }
   },
-  "active": false,
+  "active": true,
   "settings": {
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "errorWorkflow": "2bWxlX1X4LOH5VIn"
   }
 }
