@@ -25,6 +25,7 @@ export function createApp() {
   const allowedOrigins = new Set([
     "http://127.0.0.1:5174",
     "http://localhost:5174",
+    "https://metakeet-ai-web.vercel.app",
     ...String(env.frontendOrigin || "")
       .split(",")
       .map((s) => s.trim().replace(/\/$/, ""))
@@ -63,7 +64,7 @@ export function createApp() {
   );
   app.use(express.json({ limit: "4mb" }));
 
-  app.get("/api/health", async (_req, res) => {
+  const handleHealth = async (_req, res) => {
     const db = await verifyDatabaseConnection();
     res.status(db.connected ? 200 : 503).json({
       status: db.connected ? "ok" : "database_unavailable",
@@ -71,7 +72,19 @@ export function createApp() {
       postgresql: db,
       timestamp: new Date().toISOString(),
     });
+  };
+
+  app.get("/", (_req, res) => {
+    res.json({
+      status: "ok",
+      service: "metakeet-platform-backend",
+      health: "/health",
+      apiHealth: "/api/health",
+    });
   });
+
+  app.get("/health", handleHealth);
+  app.get("/api/health", handleHealth);
 
   app.use("/api/auth", authRoutes);
   app.use("/api/voice-to-text", voiceToTextRoutes);

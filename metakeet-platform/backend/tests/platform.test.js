@@ -32,12 +32,26 @@ after(async () => {
 });
 
 describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
-  it("reports PostgreSQL connection status accurately on /api/health", async () => {
-    const res = await fetch(`${baseUrl}/api/health`);
-    const data = await res.json();
-    assert.equal(data.service, "metakeet-platform-backend");
-    assert.ok(res.status === 200 || res.status === 503);
-    assert.equal(typeof data.postgresql.connected, "boolean");
+  it("reports PostgreSQL connection status accurately on /, /health, and /api/health", async () => {
+    const rootRes = await fetch(`${baseUrl}/`);
+    assert.equal(rootRes.status, 200);
+    const rootData = await rootRes.json();
+    assert.equal(rootData.service, "metakeet-platform-backend");
+    assert.equal(rootData.health, "/health");
+
+    for (const path of ["/health", "/api/health"]) {
+      const res = await fetch(`${baseUrl}${path}`, {
+        headers: { Origin: "https://metakeet-ai-web.vercel.app" },
+      });
+      const data = await res.json();
+      assert.equal(data.service, "metakeet-platform-backend");
+      assert.equal(
+        res.headers.get("access-control-allow-origin"),
+        "https://metakeet-ai-web.vercel.app"
+      );
+      assert.ok(res.status === 200 || res.status === 503);
+      assert.equal(typeof data.postgresql.connected, "boolean");
+    }
   });
 
   it("enforces authentication across all core module endpoints", async () => {

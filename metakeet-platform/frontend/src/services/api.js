@@ -1,5 +1,21 @@
-const rawApiBase = (import.meta.env.VITE_API_BASE_URL || "/api").trim();
-const API_BASE = rawApiBase.replace(/\/+$/, "") || "/api";
+function normalizeApiBase(rawValue) {
+  const trimmed = String(rawValue || "/api").trim().replace(/\/+$/, "");
+  if (!trimmed) return "/api";
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (!parsed.pathname || parsed.pathname === "/") {
+        return `${parsed.origin}/api`;
+      }
+      return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
+const API_BASE = normalizeApiBase(import.meta.env.VITE_API_BASE_URL);
 
 export function getBackendOrigin() {
   if (typeof window === "undefined") return "";
@@ -66,7 +82,12 @@ class PlatformApi {
 
   async health() {
     const res = await fetch(`${API_BASE}/health`);
-    const data = await res.json().catch(() => ({}));
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data.postgresql !== "object") {
+      throw new Error(
+        "Backend API unreachable or returned non-JSON. Verify VITE_API_BASE_URL points to your Render /api endpoint."
+      );
+    }
     if (!res.ok && !data.postgresql) {
       throw new Error(data.error || `HTTP ${res.status}`);
     }
