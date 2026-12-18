@@ -518,6 +518,16 @@ ipcMain.handle("metakeet:set-auth-session", (_event, payload = {}) => {
 });
 
 app.whenReady().then(() => {
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    const url = webContents?.getURL?.() || "";
+    const trustedOrigin =
+      url.startsWith("https://metakeet-ai-web.vercel.app") ||
+      url.startsWith("http://127.0.0.1") ||
+      url.startsWith("http://localhost");
+    const allowed = new Set(["media", "display-capture", "audioCapture", "notifications", "clipboard-read", "clipboard-sanitized-write"]);
+    callback(Boolean(trustedOrigin && allowed.has(permission)));
+  });
+
   // Enable Windows WASAPI system audio loopback so getDisplayMedia captures all Teams participants
   session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
     desktopCapturer
