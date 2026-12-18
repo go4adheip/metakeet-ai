@@ -11,7 +11,42 @@
       "name": "Every 1 Hour",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [200, 260]
+      "position": [160, 200]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "metakeet-reminders-run",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "d-webhook-run",
+      "webhookId": "a1b2c3d4-0004-4000-8000-metakeet0004",
+      "name": "On Manual Reminder Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [160, 380]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "cond-auth-d",
+              "leftValue": "={{ ($json.headers?.['x-api-key'] || $json.headers?.['X-API-Key'] || '') === ($env.METAKEET_AUTOMATION_API_KEY || '') && Boolean($env.METAKEET_AUTOMATION_API_KEY) }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "d-auth-check",
+      "name": "Verify Webhook Auth",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [360, 380]
     },
     {
       "parameters": {
@@ -31,7 +66,7 @@
       "name": "Fetch Due & Overdue Action Items",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [440, 260]
+      "position": [560, 260]
     },
     {
       "parameters": {
@@ -52,7 +87,7 @@
       "name": "Any Reminders Due?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [680, 260]
+      "position": [780, 260]
     },
     {
       "parameters": {
@@ -63,7 +98,7 @@
       "name": "Split Due Action Items",
       "type": "n8n-nodes-base.splitOut",
       "typeVersion": 1,
-      "position": [920, 200]
+      "position": [1000, 200]
     },
     {
       "parameters": {
@@ -87,12 +122,18 @@
       "name": "Record Reminder & Update Task Status",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1160, 200]
+      "position": [1240, 200]
     }
   ],
   "connections": {
     "Every 1 Hour": {
       "main": [[{ "node": "Fetch Due & Overdue Action Items", "type": "main", "index": 0 }]]
+    },
+    "On Manual Reminder Trigger": {
+      "main": [[{ "node": "Verify Webhook Auth", "type": "main", "index": 0 }]]
+    },
+    "Verify Webhook Auth": {
+      "main": [[{ "node": "Fetch Due & Overdue Action Items", "type": "main", "index": 0 }], []]
     },
     "Fetch Due & Overdue Action Items": {
       "main": [[{ "node": "Any Reminders Due?", "type": "main", "index": 0 }]]
