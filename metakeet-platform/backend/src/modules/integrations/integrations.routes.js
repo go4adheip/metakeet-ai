@@ -33,15 +33,16 @@ function buildAuthorizeCheck(
   providerKey,
   config = {},
   companyId = "",
-  { workspaceDomain = "", companyTenantId = "", userEmail = "" } = {}
+  { workspaceDomain = "", companyTenantId = "", userEmail = "" } = {},
+  runtimeEnv = env
 ) {
   if (MS_PROVIDERS.has(providerKey)) {
-    const allowPersonal = env.allowPersonalMsAccounts;
-    const clientId = config.clientId || env.azureClientId;
+    const allowPersonal = runtimeEnv.allowPersonalMsAccounts;
+    const clientId = config.clientId || runtimeEnv.azureClientId;
     const tenantId = allowPersonal
-      ? config.tenantId || env.azureTenantId || "common"
-      : config.tenantId || companyTenantId || env.azureTenantId;
-    const redirectUri = config.redirectUri || env.microsoftRedirectUri;
+      ? config.tenantId || runtimeEnv.azureTenantId || "common"
+      : config.tenantId || companyTenantId || runtimeEnv.azureTenantId;
+    const redirectUri = config.redirectUri || runtimeEnv.microsoftRedirectUri;
     const normalizedDomain = normalizeDomain(workspaceDomain);
 
     const missing = [];
@@ -51,7 +52,7 @@ function buildAuthorizeCheck(
       );
     }
     if (!clientId) missing.push("AZURE_CLIENT_ID");
-    if (!env.azureClientSecret) missing.push("AZURE_CLIENT_SECRET");
+    if (!runtimeEnv.azureClientSecret) missing.push("AZURE_CLIENT_SECRET");
 
     const dedicatedTenant =
       Boolean(tenantId) && !isGenericMicrosoftTenant(tenantId);
@@ -103,11 +104,11 @@ function buildAuthorizeCheck(
     };
   }
 
-  const clientId = config.clientId || env.googleClientId;
-  const redirectUri = config.redirectUri || env.googleRedirectUri;
+  const clientId = config.clientId || runtimeEnv.googleClientId;
+  const redirectUri = config.redirectUri || runtimeEnv.googleRedirectUri;
   const missing = [];
   if (!clientId) missing.push("GOOGLE_CLIENT_ID");
-  if (!env.googleClientSecret) missing.push("GOOGLE_CLIENT_SECRET");
+  if (!runtimeEnv.googleClientSecret) missing.push("GOOGLE_CLIENT_SECRET");
 
   const scopes =
     providerKey === "int_gmail"
@@ -137,6 +138,43 @@ function buildAuthorizeCheck(
   };
 }
 
+/**
+ * Derives effective integration status from actual server configuration and
+ * persisted OAuth token state rather than stale DB placeholder text:
+ * - "Configuration Required": required server env/config is missing
+ * - "OAuth Authorization Required": server config is complete, user OAuth pending
+ * - "Connected": valid persisted OAuth token exists
+ */
+export function resolveIntegrationStatus(
+  row,
+  companyContext = {},
+  runtimeEnv = env
+) {
+  const providerKey = row.id || row.provider_key;
+  const check = buildAuthorizeCheck(
+    providerKey,
+    row.config || {},
+    companyContext.companyId || "",
+    companyContext,
+    runtimeEnv
+  );
+  const hasToken = Boolean(row.hasToken);
+  const connected = row.status === "Connected" && hasToken;
+  const status = !check.configured
+    ? "Configuration Required"
+    : connected
+    ? "Connected"
+    : "OAuth Authorization Required";
+
+  return {
+    status,
+    connected,
+    oauthRequired: check.configured && !connected,
+    configured: check.configured,
+    missingEnvVars: check.missingEnvVars,
+  };
+}
+
 export function getAiServicesStatus(currentEnv = env) {
   return {
     sttConfigured: Boolean(currentEnv.sttApiUrl),
@@ -151,13 +189,42 @@ export function getAiServicesStatus(currentEnv = env) {
 
 router.get("/", authenticate, async (req, res, next) => {
   try {
-    const { rows } = await pool.query(
-      `SELECT provider_key AS id, name, category, status, config_json AS config, updated_at AS "updatedAt"
-       FROM integrations WHERE company_id = $1 ORDER BY name ASC`,
-      [req.companyId]
-    );
+    const [intRes, compRes] = await Promise.all([
+      pool.query(
+        `SELECT provider_key AS id, name, category, status,
+                (token_encrypted IS NOT NULL) AS "hasToken",
+                config_json AS config, updated_at AS "updatedAt"
+         FROM integrations WHERE company_id = $1 ORDER BY name ASC`,
+        [req.companyId]
+      ),
+      pool.query(
+        `SELECT domain, microsoft_tenant_id AS "microsoftTenantId" FROM companies WHERE id = $1 LIMIT 1`,
+        [req.companyId]
+      ),
+    ]);
+    const comp = compRes.rows[0] || {};
+    const companyContext = {
+      companyId: req.companyId,
+      workspaceDomain: comp.domain || "",
+      companyTenantId: comp.microsoftTenantId || "",
+      userEmail: req.user?.email || "",
+    };
+    const integrations = intRes.rows.map((row) => {
+      const resolved = resolveIntegrationStatus(row, companyContext);
+      return {
+        id: row.id,
+        name: row.name,
+        category: row.category,
+        status: resolved.status,
+        connected: resolved.connected,
+        oauthRequired: resolved.oauthRequired,
+        missingEnvVars: resolved.missingEnvVars,
+        config: row.config,
+        updatedAt: row.updatedAt,
+      };
+    });
     res.json({
-      integrations: rows,
+      integrations,
       aiServices: getAiServicesStatus(),
     });
   } catch (err) {

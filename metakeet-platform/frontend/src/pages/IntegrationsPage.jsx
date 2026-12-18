@@ -366,7 +366,8 @@ export function IntegrationsPage() {
                 variant={
                   item.status === "Connected"
                     ? "success"
-                    : item.status.includes("Configuration")
+                    : item.status === "OAuth Authorization Required" ||
+                      item.status.includes("Configuration")
                     ? "warning"
                     : "neutral"
                 }
@@ -378,6 +379,16 @@ export function IntegrationsPage() {
             {item.config?.connectedAccountEmail && (
               <p style={{ fontSize: 12.5, marginTop: 4 }}>
                 Workspace account: <strong>{item.config.connectedAccountEmail}</strong>
+              </p>
+            )}
+            {!item.connected && item.oauthRequired && (
+              <p style={{ fontSize: 12.5, marginTop: 4 }}>
+                Server config ready — click <strong>Connect OAuth</strong> to authorize.
+              </p>
+            )}
+            {!item.connected && item.missingEnvVars?.length > 0 && (
+              <p style={{ fontSize: 12.5, marginTop: 4 }}>
+                Missing: <code>{item.missingEnvVars.join(", ")}</code>
               </p>
             )}
 

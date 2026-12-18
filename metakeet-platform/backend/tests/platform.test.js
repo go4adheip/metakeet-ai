@@ -18,6 +18,7 @@ import { parseLlmSummaryJson } from "../src/services/meetingProcessing.service.j
 import {
   getAiServicesStatus,
   getFrontendRedirectOrigin,
+  resolveIntegrationStatus,
 } from "../src/modules/integrations/integrations.routes.js";
 import {
   checkSttWorkerHealth,
@@ -536,5 +537,58 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
       env.microsoftRedirectUri.endsWith("/api/integrations/microsoft/callback"),
       true
     );
+  });
+
+  it("derives integration card status accurately across Configuration Required, OAuth Authorization Required, and Connected", () => {
+    const strictM365EnvMissingTenant = {
+      allowPersonalMsAccounts: false,
+      azureTenantId: "",
+      azureClientId: "client-id",
+      azureClientSecret: "secret-val",
+      microsoftRedirectUri: "https://api.example.com/api/integrations/microsoft/callback",
+    };
+
+    const missingCfg = resolveIntegrationStatus(
+      { id: "int_teams", status: "Configuration Required", hasToken: false, config: {} },
+      { companyId: "c1", workspaceDomain: "company.com", companyTenantId: "" },
+      strictM365EnvMissingTenant
+    );
+    assert.equal(missingCfg.status, "Configuration Required");
+    assert.equal(missingCfg.oauthRequired, false);
+    assert.equal(missingCfg.connected, false);
+    assert.equal(missingCfg.missingEnvVars.length, 1);
+
+    const strictM365EnvReady = {
+      ...strictM365EnvMissingTenant,
+      azureTenantId: "11111111-2222-3333-4444-555555555555",
+    };
+
+    const oauthPending = resolveIntegrationStatus(
+      { id: "int_teams", status: "Configuration Required", hasToken: false, config: {} },
+      { companyId: "c1", workspaceDomain: "company.com", companyTenantId: "" },
+      strictM365EnvReady
+    );
+    assert.equal(oauthPending.status, "OAuth Authorization Required");
+    assert.equal(oauthPending.oauthRequired, true);
+    assert.equal(oauthPending.connected, false);
+    assert.deepEqual(oauthPending.missingEnvVars, []);
+
+    const connected = resolveIntegrationStatus(
+      { id: "int_teams", status: "Connected", hasToken: true, config: {} },
+      { companyId: "c1", workspaceDomain: "company.com", companyTenantId: "" },
+      strictM365EnvReady
+    );
+    assert.equal(connected.status, "Connected");
+    assert.equal(connected.oauthRequired, false);
+    assert.equal(connected.connected, true);
+
+    // Must not report Connected if status says Connected in DB without an encrypted token
+    const missingToken = resolveIntegrationStatus(
+      { id: "int_teams", status: "Connected", hasToken: false, config: {} },
+      { companyId: "c1", workspaceDomain: "company.com", companyTenantId: "" },
+      strictM365EnvReady
+    );
+    assert.equal(missingToken.status, "OAuth Authorization Required");
+    assert.equal(missingToken.connected, false);
   });
 });
