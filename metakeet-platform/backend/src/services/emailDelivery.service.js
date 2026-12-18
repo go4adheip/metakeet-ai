@@ -9,11 +9,15 @@ async function refreshOutlookAccessToken({ companyId, integ, tokenData }) {
     return tokenData?.access_token || "";
   }
   const cfg = integ.config || {};
-  const tenantId =
-    tokenData.tenant_id ||
-    cfg.tenantId ||
-    env.azureTenantId ||
-    (env.allowPersonalMsAccounts ? "common" : "");
+  const isPersonalAccount =
+    tokenData.account_type === "personal" ||
+    tokenData.tenant_id === "9188040d-6c67-4c5b-b112-36a304b66dad";
+  const tenantId = isPersonalAccount
+    ? "common"
+    : tokenData.tenant_id ||
+      cfg.tenantId ||
+      env.azureTenantId ||
+      (env.allowPersonalMsAccounts ? "common" : "");
   if (!tenantId) return tokenData.access_token || "";
 
   const refreshRes = await fetch(

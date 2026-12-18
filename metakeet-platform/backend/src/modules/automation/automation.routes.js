@@ -1,5 +1,8 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { Router } from "express";
+import multer from "multer";
 import { z } from "zod";
 import { env } from "../../config/env.js";
 import { pool } from "../../db/pool.js";
@@ -7,17 +10,39 @@ import { authenticate } from "../../middleware/auth.js";
 import { HttpError } from "../../middleware/errorHandler.js";
 import { writeAuditLog } from "../../services/audit.js";
 import { deliverApprovedEmailDraft } from "../../services/emailDelivery.service.js";
-import { createOrUpdateMeetingEmailDraft } from "../../services/meetingProcessing.service.js";
+import {
+  createOrUpdateMeetingEmailDraft,
+  processMeetingPipeline,
+} from "../../services/meetingProcessing.service.js";
 import {
   dispatchMeetingCompletedEvent,
   retryPendingWebhookEvents,
 } from "../../services/automationWebhook.service.js";
+import { checkSttWorkerHealth } from "../../services/sttClient.service.js";
+import { decryptToken, encryptToken } from "../../services/tokenCrypto.js";
 import {
   fetchTeamsCalendarMeetings,
   getValidTeamsToken,
 } from "../integrations/teamsGraph.service.js";
 
 const router = Router();
+
+const automationUploadStorage = multer.diskStorage({
+  destination: (req, _file, cb) => {
+    const dir = path.resolve(env.mediaStorageDir, req.companyId);
+    fs.mkdirSync(dir, { recursive: true });
+    cb(null, dir);
+  },
+  filename: (_req, file, cb) => {
+    const safe = String(file.originalname || "audio.webm").replace(/[^a-zA-Z0-9._-]/g, "_");
+    cb(null, `${Date.now()}-${safe}`);
+  },
+});
+
+const automationAudioUpload = multer({
+  storage: automationUploadStorage,
+  limits: { fileSize: 100 * 1024 * 1024 },
+});
 
 const triggerCreateSchema = z.object({
   companyId: z.string().uuid().optional(),
@@ -125,8 +150,8 @@ async function resolveCompanyIdForAutomation(req) {
   const teamsInt = await pool.query(
     `SELECT company_id AS "companyId"
      FROM integrations
-     WHERE provider_key IN ('int_teams', 'int_m365') AND status = 'Connected'
-     ORDER BY updated_at DESC LIMIT 1`
+     WHERE provider_key IN ('int_outlook', 'int_teams', 'int_m365') AND status = 'Connected'
+     ORDER BY CASE WHEN provider_key = 'int_outlook' THEN 0 WHEN provider_key = 'int_teams' THEN 1 ELSE 2 END, updated_at DESC LIMIT 1`
   );
   if (teamsInt.rows[0]?.companyId) return teamsInt.rows[0].companyId;
 
@@ -627,6 +652,338 @@ router.post("/events/n8n-error", async (req, res, next) => {
       ipAddress: req.ip,
     });
     res.status(201).json({ recorded: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+async function refreshMicrosoftTokenForDiag(companyId, row, tokens) {
+  if (!tokens?.refresh_token || !env.azureClientId || !env.azureClientSecret) {
+    return { token: tokens?.access_token || "", refreshed: false, error: null };
+  }
+  const isPersonal =
+    tokens.account_type === "personal" ||
+    tokens.tenant_id === "9188040d-6c67-4c5b-b112-36a304b66dad";
+  const tenantId = isPersonal
+    ? "common"
+    : tokens.tenant_id ||
+      row.config?.tenantId ||
+      env.azureTenantId ||
+      (env.allowPersonalMsAccounts ? "common" : "");
+  const scope =
+    tokens.scope ||
+    (row.providerKey === "int_outlook"
+      ? "openid profile offline_access User.Read Mail.Send Mail.ReadWrite"
+      : "openid profile offline_access User.Read Calendars.Read");
+  const resp = await fetch(
+    `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: row.config?.clientId || env.azureClientId,
+        client_secret: env.azureClientSecret,
+        refresh_token: tokens.refresh_token,
+        scope,
+        grant_type: "refresh_token",
+      }),
+    }
+  );
+  const body = await resp.json().catch(() => ({}));
+  if (!resp.ok || !body.access_token) {
+    return {
+      token: "",
+      refreshed: false,
+      error: body.error_description || body.error || `HTTP ${resp.status}`,
+    };
+  }
+  const nextTokens = {
+    ...tokens,
+    ...body,
+    refresh_token: body.refresh_token || tokens.refresh_token,
+    expires_at: Date.now() + (Number(body.expires_in) || 3600) * 1000,
+  };
+  await pool.query(
+    `UPDATE integrations SET token_encrypted = $3, updated_at = NOW()
+     WHERE company_id = $1 AND provider_key = $2`,
+    [companyId, row.providerKey, encryptToken(nextTokens)]
+  );
+  return { token: nextTokens.access_token, refreshed: true, scope: nextTokens.scope || scope, error: null };
+}
+
+router.get("/integrations-health", async (req, res, next) => {
+  try {
+    const [intRes, sttHealth] = await Promise.all([
+      pool.query(
+        `SELECT company_id AS "companyId", provider_key AS "providerKey", status,
+                token_encrypted AS "tokenEncrypted", config_json AS config, updated_at AS "updatedAt"
+         FROM integrations
+         WHERE company_id = $1 AND provider_key IN ('int_outlook', 'int_teams', 'int_m365')
+         ORDER BY provider_key ASC`,
+        [req.companyId]
+      ),
+      checkSttWorkerHealth().catch((err) => ({ ok: false, error: err?.message || "STT check failed" })),
+    ]);
+
+    let llmHealth = { configured: Boolean(env.llmApiUrl), model: env.llmModel || null, reachable: false };
+    if (env.llmApiUrl) {
+      try {
+        const modelsUrl =
+          env.llmProvider === "ollama" && !/\/v1$/i.test(env.llmApiUrl)
+            ? `${env.llmApiUrl}/api/tags`
+            : `${env.llmApiUrl}/models`;
+        const lr = await fetch(modelsUrl, { signal: AbortSignal.timeout(8000) });
+        llmHealth.reachable = lr.ok;
+        llmHealth.status = lr.status;
+      } catch (err) {
+        llmHealth.error = err?.message || "LLM unreachable";
+      }
+    }
+
+    const providers = {};
+    for (const row of intRes.rows) {
+      const entry = {
+        status: row.status,
+        hasToken: Boolean(row.tokenEncrypted),
+        connectedEmail: row.config?.connectedAccountEmail || null,
+        accountType: row.config?.connectedAccountType || null,
+        updatedAt: row.updatedAt,
+      };
+      if (row.tokenEncrypted) {
+        const tokens = decryptToken(row.tokenEncrypted);
+        entry.tokenAccountType = tokens?.account_type || null;
+        entry.tokenTenantId = tokens?.tenant_id || null;
+        entry.grantedScopes = tokens?.scope || null;
+        entry.hasRefreshToken = Boolean(tokens?.refresh_token);
+        entry.expired = Boolean(tokens?.expires_at && Date.now() >= Number(tokens.expires_at) - 60_000);
+
+        let activeToken = tokens?.access_token || "";
+        if (entry.expired || !activeToken) {
+          const ref = await refreshMicrosoftTokenForDiag(req.companyId, row, tokens);
+          entry.refreshAttempted = true;
+          entry.refreshOk = !ref.error;
+          if (ref.error) entry.refreshError = ref.error;
+          if (ref.scope) entry.grantedScopes = ref.scope;
+          activeToken = ref.token;
+        }
+
+        if (activeToken) {
+          const meRes = await fetch(
+            "https://graph.microsoft.com/v1.0/me?$select=displayName,mail,userPrincipalName",
+            { headers: { Authorization: `Bearer ${activeToken}` } }
+          ).catch(() => null);
+          entry.graphMeStatus = meRes ? meRes.status : 0;
+          if (meRes?.ok) {
+            const me = await meRes.json().catch(() => ({}));
+            entry.graphEmail = me.mail || me.userPrincipalName || null;
+          }
+          if (row.providerKey === "int_teams") {
+            const calRes = await fetch(
+              "https://graph.microsoft.com/v1.0/me/calendarView?startDateTime=" +
+                encodeURIComponent(new Date(Date.now() - 86_400_000).toISOString()) +
+                "&endDateTime=" +
+                encodeURIComponent(new Date(Date.now() + 86_400_000).toISOString()) +
+                "&$top=1",
+              { headers: { Authorization: `Bearer ${activeToken}` } }
+            ).catch(() => null);
+            entry.calendarsReadStatus = calRes ? calRes.status : 0;
+            if (calRes && !calRes.ok) {
+              const e = await calRes.json().catch(() => ({}));
+              entry.calendarsReadError = e?.error?.message || `HTTP ${calRes.status}`;
+            }
+          }
+          if (row.providerKey === "int_outlook") {
+            const scopeStr = String(entry.grantedScopes || "");
+            entry.hasMailSendScope = scopeStr.toLowerCase().includes("mail.send");
+          }
+        }
+      }
+      providers[row.providerKey] = entry;
+    }
+
+    res.json({
+      companyId: req.companyId,
+      stt: sttHealth,
+      llm: llmHealth,
+      n8nWebhookConfigured: Boolean(env.n8nMomWebhookUrl),
+      providers,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/meetings", async (req, res, next) => {
+  try {
+    const data = z
+      .object({
+        title: z.string().min(2).max(240),
+        project: z.string().max(120).optional().default(""),
+        participants: z
+          .array(
+            z.object({
+              displayName: z.string().min(1).max(120),
+              email: z.string().email().optional().or(z.literal("")),
+            })
+          )
+          .default([]),
+      })
+      .parse(req.body);
+
+    const { rows } = await pool.query(
+      `INSERT INTO meetings (company_id, title, project, status, capture_mode)
+       VALUES ($1,$2,$3,'Completed','local_microphone')
+       RETURNING id, title, project, status, created_at AS "createdAt"`,
+      [req.companyId, data.title, data.project]
+    );
+    const meeting = rows[0];
+    for (const p of data.participants) {
+      await pool.query(
+        `INSERT INTO meeting_participants (company_id, meeting_id, display_name, email, consent_confirmed)
+         VALUES ($1,$2,$3,$4,true)`,
+        [req.companyId, meeting.id, p.displayName, p.email || ""]
+      );
+    }
+    res.status(201).json({ meeting });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(
+  "/meetings/:meetingId/process-audio",
+  automationAudioUpload.single("media"),
+  async (req, res, next) => {
+    try {
+      if (!req.file) {
+        throw new HttpError(400, "Audio file is required under field 'media'.");
+      }
+      const { rows } = await pool.query(
+        `INSERT INTO recordings
+           (company_id, meeting_id, recording_type, file_name, storage_path, mime_type, size_bytes, duration_seconds, processing_status, consent_confirmed)
+         VALUES ($1,$2,'audio_only',$3,$4,$5,$6,$7,'processing',true)
+         RETURNING id, file_name AS "fileName", storage_path AS "storagePath"`,
+        [
+          req.companyId,
+          req.params.meetingId,
+          req.file.filename,
+          req.file.path,
+          req.file.mimetype || "audio/wav",
+          req.file.size,
+          Number(req.body?.durationSeconds || 5),
+        ]
+      );
+      const processing = await processMeetingPipeline({
+        companyId: req.companyId,
+        user: req.user,
+        meetingId: req.params.meetingId,
+        recordingId: rows[0].id,
+        language: req.body?.language || "en",
+        forceTranscribe: true,
+        ipAddress: req.ip,
+      });
+
+      const [trRes, sumRes, aiRes, draftRes] = await Promise.all([
+        pool.query(`SELECT id, full_text AS "fullText" FROM transcripts WHERE meeting_id = $1 AND company_id = $2`, [
+          req.params.meetingId,
+          req.companyId,
+        ]),
+        pool.query(`SELECT id, ai_provider AS "aiProvider", summary_json AS summary FROM meeting_summaries WHERE meeting_id = $1 AND company_id = $2`, [
+          req.params.meetingId,
+          req.companyId,
+        ]),
+        pool.query(`SELECT id, title, assignee_name AS "assigneeName", deadline_at AS "deadlineAt", status FROM action_items WHERE meeting_id = $1 AND company_id = $2 ORDER BY created_at ASC`, [
+          req.params.meetingId,
+          req.companyId,
+        ]),
+        pool.query(`SELECT id, subject, recipients_json AS recipients, status, automation_status AS "automationStatus" FROM email_drafts WHERE meeting_id = $1 AND company_id = $2 ORDER BY updated_at DESC LIMIT 1`, [
+          req.params.meetingId,
+          req.companyId,
+        ]),
+      ]);
+
+      res.json({
+        recordingId: rows[0].id,
+        processing,
+        transcript: trRes.rows[0] || null,
+        summary: sumRes.rows[0] || null,
+        actionItems: aiRes.rows,
+        emailDraft: draftRes.rows[0] || null,
+      });
+    } catch (err) {
+      if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+      next(err);
+    }
+  }
+);
+
+router.post("/action-items", async (req, res, next) => {
+  try {
+    const data = z
+      .object({
+        meetingId: z.string().uuid().optional().nullable(),
+        title: z.string().min(2).max(240),
+        assigneeName: z.string().max(120).default("Assignee"),
+        deadlineAt: z.string(),
+        status: z.enum(["Pending", "In Progress", "Completed", "Overdue"]).default("Pending"),
+      })
+      .parse(req.body);
+    const { rows } = await pool.query(
+      `INSERT INTO action_items (company_id, meeting_id, assignee_name, title, deadline_at, priority, status)
+       VALUES ($1,$2,$3,$4,$5,'Medium',$6)
+       RETURNING id, title, assignee_name AS "assigneeName", deadline_at AS "deadlineAt", status`,
+      [req.companyId, data.meetingId || null, data.assigneeName, data.title, data.deadlineAt, data.status]
+    );
+    res.status(201).json({ actionItem: rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch("/email-drafts/:draftId/recipients", async (req, res, next) => {
+  try {
+    const { recipients } = z
+      .object({ recipients: z.array(z.string().email()).min(1) })
+      .parse(req.body);
+    const { rows } = await pool.query(
+      `UPDATE email_drafts SET recipients_json = $3, updated_at = NOW()
+       WHERE id = $1 AND company_id = $2
+       RETURNING id, subject, recipients_json AS recipients, status, automation_status AS "automationStatus"`,
+      [req.params.draftId, req.companyId, JSON.stringify(recipients)]
+    );
+    if (!rows[0]) throw new HttpError(404, "Email draft not found.");
+    res.json({ draft: rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete("/meetings/:meetingId", async (req, res, next) => {
+  try {
+    const recRes = await pool.query(
+      `SELECT storage_path AS "storagePath" FROM recordings WHERE meeting_id = $1 AND company_id = $2`,
+      [req.params.meetingId, req.companyId]
+    );
+    for (const r of recRes.rows) {
+      if (r.storagePath) fs.promises.unlink(r.storagePath).catch(() => {});
+    }
+    await pool.query(`DELETE FROM recordings WHERE meeting_id = $1 AND company_id = $2`, [
+      req.params.meetingId,
+      req.companyId,
+    ]);
+    await pool.query(`DELETE FROM action_items WHERE meeting_id = $1 AND company_id = $2`, [
+      req.params.meetingId,
+      req.companyId,
+    ]);
+    await pool.query(`DELETE FROM email_drafts WHERE meeting_id = $1 AND company_id = $2`, [
+      req.params.meetingId,
+      req.companyId,
+    ]);
+    await pool.query(`DELETE FROM meetings WHERE id = $1 AND company_id = $2`, [
+      req.params.meetingId,
+      req.companyId,
+    ]);
+    res.json({ deleted: true });
   } catch (err) {
     next(err);
   }

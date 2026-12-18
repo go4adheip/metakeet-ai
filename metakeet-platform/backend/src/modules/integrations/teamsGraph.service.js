@@ -125,11 +125,16 @@ export async function getValidTeamsToken(companyId) {
     return tokens.access_token;
   }
 
-  const tenantId =
-    cfg.tenantId ||
-    comp.microsoftTenantId ||
-    env.azureTenantId ||
-    (env.allowPersonalMsAccounts ? "common" : "");
+  const isPersonalAccount =
+    tokens.account_type === "personal" ||
+    tokens.tenant_id === "9188040d-6c67-4c5b-b112-36a304b66dad";
+  const tenantId = isPersonalAccount
+    ? "common"
+    : tokens.tenant_id ||
+      cfg.tenantId ||
+      comp.microsoftTenantId ||
+      env.azureTenantId ||
+      (env.allowPersonalMsAccounts ? "common" : "");
   const clientId = cfg.clientId || env.azureClientId;
   if (!tenantId || !clientId || !env.azureClientSecret) {
     return tokens.access_token;

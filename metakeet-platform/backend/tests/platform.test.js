@@ -617,7 +617,10 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
     for (const [method, endpoint] of [
       ["GET", "/api/automation/reminders/due"],
       ["GET", "/api/automation/events/failed"],
+      ["GET", "/api/automation/integrations-health"],
       ["POST", "/api/automation/events/retry"],
+      ["POST", "/api/automation/meetings"],
+      ["POST", "/api/automation/action-items"],
       ["POST", "/api/automation/email-drafts/00000000-0000-0000-0000-000000000001/approve"],
       ["POST", "/api/automation/email-drafts/00000000-0000-0000-0000-000000000001/send"],
     ]) {
