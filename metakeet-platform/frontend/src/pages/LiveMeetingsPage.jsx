@@ -66,6 +66,7 @@ export function LiveMeetingsPage() {
   const timerRef = useRef(null);
   const autoCallActiveRef = useRef(false);
   const autoStopUploadRef = useRef(false);
+  const startingCaptureRef = useRef(false);
   const callEndConsecutiveIdleRef = useRef(0);
   const isElectronDesktop = Boolean(window.metakeetDesktop?.isElectron);
 
@@ -289,6 +290,10 @@ export function LiveMeetingsPage() {
     const effectiveConsent = forceConsent || consentConfirmed;
     const effectiveMode = modeOverride || captureMode;
 
+    if (startingCaptureRef.current || recorderRef.current?.state === "recording") {
+      return;
+    }
+
     setError("");
     setFeedback("");
     if (!effectiveConsent) {
@@ -296,6 +301,9 @@ export function LiveMeetingsPage() {
       return;
     }
 
+    startingCaptureRef.current = true;
+    let stream = null;
+    let stopCleanup = null;
     try {
       chunksRef.current = [];
       setLiveSegments([]);
@@ -306,8 +314,6 @@ export function LiveMeetingsPage() {
       if (modeOverride) setCaptureMode(modeOverride);
       if (autoTitle && !title.trim()) setTitle(autoTitle);
 
-      let stream;
-      let stopCleanup = null;
       if (effectiveMode === "teams_participants" || effectiveMode === "audio_video") {
         const mixed = await createMixedParticipantAudioStream({
           includeVideo: effectiveMode === "audio_video",
@@ -334,51 +340,91 @@ export function LiveMeetingsPage() {
 
       streamRef.current = stream;
       cleanupStreamRef.current = stopCleanup;
+
+      const hasVideo = stream.getVideoTracks().length > 0;
+      const candidateMimes = hasVideo
+        ? ["video/webm;codecs=vp8,opus", "video/webm"]
+        : ["audio/webm;codecs=opus", "audio/webm"];
       const preferredMime =
-        typeof MediaRecorder !== "undefined" &&
-        MediaRecorder.isTypeSupported?.("audio/webm;codecs=opus")
-          ? "audio/webm;codecs=opus"
+        typeof MediaRecorder !== "undefined"
+          ? candidateMimes.find((m) => MediaRecorder.isTypeSupported?.(m))
           : undefined;
-      const recorder = new MediaRecorder(stream, {
-        ...(preferredMime ? { mimeType: preferredMime } : {}),
-        audioBitsPerSecond: 128000,
-      });
-      recorderRef.current = recorder;
 
-      recorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
-      };
-
-      recorder.onstop = () => {
-        const blob = new Blob(chunksRef.current, {
-          type: recorder.mimeType || "audio/webm",
+      let recorder;
+      try {
+        recorder = new MediaRecorder(stream, {
+          ...(preferredMime ? { mimeType: preferredMime } : {}),
+          audioBitsPerSecond: 128000,
         });
-        if (blob.size > 0) {
-          setRecordedBlob(blob);
-          setAudioUrl(URL.createObjectURL(blob));
-          setDownloadName(`metakeet-capture-${Date.now()}.webm`);
-          if (autoStopUploadRef.current) {
-            autoStopUploadRef.current = false;
-            uploadRecordingAndRunMom(blob);
+        recorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
+        };
+        recorder.onstop = () => {
+          const blob = new Blob(chunksRef.current, {
+            type: recorder.mimeType || (hasVideo ? "video/webm" : "audio/webm"),
+          });
+          if (blob.size > 0) {
+            setRecordedBlob(blob);
+            setAudioUrl(URL.createObjectURL(blob));
+            setDownloadName(`metakeet-capture-${Date.now()}.webm`);
+            if (autoStopUploadRef.current) {
+              autoStopUploadRef.current = false;
+              uploadRecordingAndRunMom(blob);
+            }
           }
-        }
-        if (cleanupStreamRef.current) {
-          cleanupStreamRef.current();
-          cleanupStreamRef.current = null;
-        } else {
-          stream.getTracks().forEach((t) => t.stop());
-        }
-        streamRef.current = null;
-      };
+          if (cleanupStreamRef.current) {
+            cleanupStreamRef.current();
+            cleanupStreamRef.current = null;
+          } else {
+            stream.getTracks().forEach((t) => t.stop());
+          }
+          streamRef.current = null;
+        };
+        recorder.start();
+      } catch {
+        // Fallback to browser/Electron default MediaRecorder codec options if explicit mimeType/bitrate fails
+        recorder = new MediaRecorder(stream);
+        recorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
+        };
+        recorder.onstop = () => {
+          const blob = new Blob(chunksRef.current, {
+            type: recorder.mimeType || (hasVideo ? "video/webm" : "audio/webm"),
+          });
+          if (blob.size > 0) {
+            setRecordedBlob(blob);
+            setAudioUrl(URL.createObjectURL(blob));
+            setDownloadName(`metakeet-capture-${Date.now()}.webm`);
+            if (autoStopUploadRef.current) {
+              autoStopUploadRef.current = false;
+              uploadRecordingAndRunMom(blob);
+            }
+          }
+          if (cleanupStreamRef.current) {
+            cleanupStreamRef.current();
+            cleanupStreamRef.current = null;
+          } else {
+            stream.getTracks().forEach((t) => t.stop());
+          }
+          streamRef.current = null;
+        };
+        recorder.start();
+      }
 
-      recorder.start();
+      recorderRef.current = recorder;
       setStatus("Recording");
       timerRef.current = setInterval(() => setSeconds((s) => s + 1), 1000);
       liveActiveRef.current = true;
       runLiveAudioWindow(stream);
     } catch (err) {
+      if (stopCleanup) stopCleanup();
+      else if (stream) stream.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      cleanupStreamRef.current = null;
       setError(err.message || "Unable to access microphone or screen capture.");
       setStatus("Idle");
+    } finally {
+      startingCaptureRef.current = false;
     }
   };
 
