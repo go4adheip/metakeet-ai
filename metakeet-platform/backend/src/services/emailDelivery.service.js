@@ -85,6 +85,7 @@ export async function deliverApprovedEmailDraft({
 
   // Idempotent guard against duplicate sends during retries or repeated clicks
   if (
+    draft.sentAt ||
     draft.automationStatus === "sent" ||
     String(draft.status || "").startsWith("Sent via")
   ) {

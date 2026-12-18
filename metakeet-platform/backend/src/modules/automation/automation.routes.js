@@ -372,12 +372,19 @@ router.post("/meetings/:meetingId/prepare-email", async (req, res, next) => {
 
     const draftRes = await pool.query(
       `UPDATE email_drafts
-       SET status = CASE WHEN status = 'Draft' THEN 'Pending Approval' ELSE status END,
-           automation_status = 'awaiting_approval',
+       SET status = CASE
+             WHEN sent_at IS NOT NULL OR automation_status = 'sent' THEN status
+             WHEN status = 'Draft' THEN 'Pending Approval'
+             ELSE status
+           END,
+           automation_status = CASE
+             WHEN sent_at IS NOT NULL OR automation_status = 'sent' THEN automation_status
+             ELSE 'awaiting_approval'
+           END,
            updated_at = NOW()
        WHERE company_id = $1 AND meeting_id = $2
        RETURNING id, meeting_id AS "meetingId", subject, body, recipients_json AS recipients,
-                 status, automation_status AS "automationStatus", updated_at AS "updatedAt"`,
+                 status, automation_status AS "automationStatus", sent_at AS "sentAt", updated_at AS "updatedAt"`,
       [req.companyId, mtg.id]
     );
 
@@ -404,29 +411,43 @@ router.post("/email-drafts/:draftId/approve", async (req, res, next) => {
     const data = approveEmailSchema.parse(req.body);
     const { rows } = await pool.query(
       `UPDATE email_drafts
-       SET status = 'Approved (Ready to Send)',
-           automation_status = 'approved',
+       SET status = CASE
+             WHEN sent_at IS NOT NULL OR automation_status = 'sent' THEN status
+             ELSE 'Approved (Ready to Send)'
+           END,
+           automation_status = CASE
+             WHEN sent_at IS NOT NULL OR automation_status = 'sent' THEN automation_status
+             ELSE 'approved'
+           END,
            approved_by_user_id = COALESCE($3, approved_by_user_id),
            updated_at = NOW()
        WHERE id = $1 AND company_id = $2
        RETURNING id, meeting_id AS "meetingId", subject, recipients_json AS recipients,
-                 status, automation_status AS "automationStatus", updated_at AS "updatedAt"`,
+                 status, automation_status AS "automationStatus", sent_at AS "sentAt", updated_at AS "updatedAt"`,
       [req.params.draftId, req.companyId, req.user?.id || null]
     );
     if (!rows[0]) throw new HttpError(404, "Email draft not found.");
 
-    await writeAuditLog({
-      companyId: req.companyId,
-      userId: req.user?.id || null,
-      actorName: req.user?.name || "n8n Approval",
-      actorRole: req.user?.role || "Automation",
-      action: "EMAIL_APPROVED",
-      target: rows[0].subject,
-      detail: `Explicit approval recorded (${data.provider || "Pending dispatch"})`,
-      ipAddress: req.ip,
-    });
+    const alreadySent = Boolean(rows[0].sentAt) || rows[0].automationStatus === "sent";
+    if (!alreadySent) {
+      await writeAuditLog({
+        companyId: req.companyId,
+        userId: req.user?.id || null,
+        actorName: req.user?.name || "n8n Approval",
+        actorRole: req.user?.role || "Automation",
+        action: "EMAIL_APPROVED",
+        target: rows[0].subject,
+        detail: `Explicit approval recorded (${data.provider || "Pending dispatch"})`,
+        ipAddress: req.ip,
+      });
+    }
 
-    res.json({ approved: true, draft: rows[0] });
+    res.json({
+      approved: true,
+      alreadySent,
+      duplicatePrevented: alreadySent,
+      draft: rows[0],
+    });
   } catch (err) {
     next(err);
   }

@@ -206,7 +206,7 @@ export async function generateMeetingSummaryFromDb({
 
   const prompt = [
     "Return ONLY valid JSON with these exact keys: overview (string), objective (string), keyPoints (array of strings), decisions (array of strings), operationalControls (array of strings), businessDevelopment (array of strings), issuesAndChallenges (array of strings), agreedActionItems (array of {task, owner, deadline}), pendingDiscussions (array of strings), nextSteps (array of strings), visualObservations (array of strings).",
-    "Base your summary strictly on the transcript below. Do not invent facts, names, or dates. Use 'Not specified' or 'Needs confirmation' if missing.",
+    "Base your summary strictly on the transcript below. Do not invent facts, names, or dates. Use 'YYYY-MM-DD' ISO format for deadline when a specific calendar date is mentioned, otherwise 'Needs confirmation'.",
     `Meeting: ${mtg.title}`,
     `Transcript:\n${mtg.fullText}`,
   ].join("\n\n");
@@ -280,8 +280,14 @@ export async function syncActionItemsFromSummary({ companyId, meetingId, summary
     if (existing.rows[0]) continue;
 
     let deadlineAt = null;
-    if (item.deadline && /^\d{4}-\d{2}-\d{2}/.test(item.deadline)) {
-      deadlineAt = item.deadline.slice(0, 10);
+    const rawDeadline = String(item.deadline || "").trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(rawDeadline)) {
+      deadlineAt = rawDeadline.slice(0, 10);
+    } else if (rawDeadline && /\d{4}/.test(rawDeadline)) {
+      const parsedMs = Date.parse(rawDeadline);
+      if (Number.isFinite(parsedMs)) {
+        deadlineAt = new Date(parsedMs).toISOString().slice(0, 10);
+      }
     }
 
     await pool.query(
