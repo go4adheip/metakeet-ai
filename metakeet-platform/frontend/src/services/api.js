@@ -1,4 +1,5 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api";
+const rawApiBase = (import.meta.env.VITE_API_BASE_URL || "/api").trim();
+const API_BASE = rawApiBase.replace(/\/+$/, "") || "/api";
 
 export function getBackendOrigin() {
   if (typeof window === "undefined") return "";

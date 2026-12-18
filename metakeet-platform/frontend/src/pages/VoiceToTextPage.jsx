@@ -117,7 +117,7 @@ export function VoiceToTextPage() {
     recognition.onerror = (ev) => {
       if (ev.error === "network") {
         setError(
-          "Web Speech API 'network' error: Chromium's built-in SpeechRecognition requires Google's cloud speech servers (which Electron, Brave, and restricted networks block). Open http://localhost:5174 in Google Chrome/Edge with internet, OR use 'Record Mic → Whisper STT' when Faster-Whisper is running."
+          `Web Speech API 'network' error: Chromium's built-in SpeechRecognition requires Google's cloud speech servers (which Electron, Brave, and restricted networks block). Open ${window.location.origin} in Google Chrome/Edge with internet, OR use 'Record Mic → Whisper STT' when Faster-Whisper is running.`
         );
       } else if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
         setError("Microphone permission was denied. Allow microphone access in browser/system settings.");
