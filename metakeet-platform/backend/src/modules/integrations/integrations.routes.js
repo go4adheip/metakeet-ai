@@ -17,6 +17,14 @@ import {
 const router = Router();
 const MS_PROVIDERS = new Set(["int_teams", "int_m365", "int_outlook"]);
 
+export function getFrontendRedirectOrigin(frontendOrigin = env.frontendOrigin) {
+  const first = String(frontendOrigin || "http://localhost:5174")
+    .split(",")[0]
+    .trim()
+    .replace(/\/+$/, "");
+  return first || "http://localhost:5174";
+}
+
 function buildAuthorizeCheck(
   providerKey,
   config = {},
@@ -212,9 +220,7 @@ router.get("/oauth/:providerKey/authorize-url", authenticate, async (req, res, n
 });
 
 router.get("/microsoft/callback", async (req, res, next) => {
-  const targetOrigin = String(env.frontendOrigin || "http://localhost:5174")
-    .split(",")[0]
-    .trim();
+  const targetOrigin = getFrontendRedirectOrigin();
 
   try {
     const { code, state, error, error_description: errorDesc } = req.query;
@@ -403,9 +409,7 @@ router.get("/google/callback", async (req, res, next) => {
       [parsed.companyId, parsed.providerKey, encryptToken(storedTokens)]
     );
 
-    const targetOrigin = String(env.frontendOrigin || "http://localhost:5174")
-      .split(",")[0]
-      .trim();
+    const targetOrigin = getFrontendRedirectOrigin();
     res.redirect(
       `${targetOrigin}/?oauthConnected=${encodeURIComponent(parsed.providerKey)}`
     );

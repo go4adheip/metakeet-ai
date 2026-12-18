@@ -12,6 +12,7 @@ import {
   validateWorkspaceMicrosoftAccount,
 } from "../src/modules/integrations/microsoftWorkspaceAuth.js";
 import { parseLlmSummaryJson } from "../src/services/meetingProcessing.service.js";
+import { getFrontendRedirectOrigin } from "../src/modules/integrations/integrations.routes.js";
 
 let server;
 let baseUrl;
@@ -46,6 +47,7 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
       "/api/transcripts",
       "/api/media/recordings",
       "/api/summaries",
+      "/api/meeting-memory/search",
       "/api/action-items",
       "/api/email-center/drafts",
       "/api/company",
@@ -73,6 +75,25 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
       body: JSON.stringify({}),
     });
     assert.equal(procRes.status, 401, "Expected 401 for POST /api/meetings/:id/process");
+
+    const writerRes = await fetch(`${baseUrl}/api/ai-writer/compose`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(writerRes.status, 401, "Expected 401 for POST /api/ai-writer/compose");
+  });
+
+  it("normalizes FRONTEND_ORIGIN without trailing slashes for OAuth callbacks", () => {
+    assert.equal(
+      getFrontendRedirectOrigin("https://metakeet-ai-web.vercel.app/"),
+      "https://metakeet-ai-web.vercel.app"
+    );
+    assert.equal(
+      getFrontendRedirectOrigin(" https://metakeet-ai-web.vercel.app/// , http://localhost:5174 "),
+      "https://metakeet-ai-web.vercel.app"
+    );
+    assert.equal(getFrontendRedirectOrigin(""), "http://localhost:5174");
   });
 
   it("normalizes LLM JSON summary output including fenced blocks and object items", () => {

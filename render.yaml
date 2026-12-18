@@ -19,18 +19,24 @@ services:
       - key: JWT_EXPIRES_IN
         value: 7d
       - key: FRONTEND_ORIGIN
-        value: https://metakeet-ai-web.vercel.app
+        sync: false
       - key: ALLOW_VERCEL_PREVIEWS
         value: "true"
       - key: ALLOW_PERSONAL_MS_ACCOUNTS
         value: "true"
       - key: AZURE_TENANT_ID
-        value: common
+        sync: false
       - key: AZURE_CLIENT_ID
-        value: 06ae6b04-be2e-45c9-b5ce-cbec5c8d4bdd
+        sync: false
       - key: AZURE_CLIENT_SECRET
         sync: false
       - key: MICROSOFT_REDIRECT_URI
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
         sync: false
       - key: STT_PROVIDER
         value: faster-whisper

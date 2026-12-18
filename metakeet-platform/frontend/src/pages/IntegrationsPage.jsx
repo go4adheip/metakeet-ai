@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Blocks, Download, ExternalLink, Settings2, ShieldCheck, Video, X } from "lucide-react";
-import { platformApi } from "../services/api";
+import { getBackendOrigin, platformApi } from "../services/api";
 import { StatusBadge } from "../components/ui/Common";
 
 function readInitialOAuthParams() {
@@ -57,10 +57,11 @@ export function IntegrationsPage() {
 
   const openConfig = (item) => {
     setConfiguring(item);
-    const defaultRedirect =
-      item.id === "int_gmail" || item.id === "int_gcal"
-        ? `${window.location.origin}/api/integrations/google/callback`
-        : `${window.location.origin}/api/integrations/microsoft/callback`;
+    const backendOrigin = getBackendOrigin();
+    const isGoogle = item.id === "int_gmail" || item.id === "int_gcal";
+    const defaultRedirect = isGoogle
+      ? `${backendOrigin}/api/integrations/google/callback`
+      : teamsStatus?.redirectUri || `${backendOrigin}/api/integrations/microsoft/callback`;
     setForm({
       clientId: item.config?.clientId || "",
       tenantId: item.config?.tenantId || "",
@@ -92,7 +93,12 @@ export function IntegrationsPage() {
     setError("");
     setFeedback("");
     try {
-      await platformApi.saveIntegrationConfig(configuring.id, form);
+      const cleaned = {
+        ...(form.clientId.trim() ? { clientId: form.clientId.trim() } : {}),
+        ...(form.tenantId.trim() ? { tenantId: form.tenantId.trim() } : {}),
+        ...(form.redirectUri.trim() ? { redirectUri: form.redirectUri.trim() } : {}),
+      };
+      await platformApi.saveIntegrationConfig(configuring.id, cleaned);
       setFeedback(`Saved ${configuring.name} configuration.`);
       setConfiguring(null);
       loadIntegrations();

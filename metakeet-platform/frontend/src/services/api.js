@@ -1,5 +1,17 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api";
 
+export function getBackendOrigin() {
+  if (typeof window === "undefined") return "";
+  if (/^https?:\/\//i.test(API_BASE)) {
+    try {
+      return new URL(API_BASE).origin;
+    } catch {
+      return window.location.origin;
+    }
+  }
+  return window.location.origin;
+}
+
 class PlatformApi {
   constructor() {
     this.token =
