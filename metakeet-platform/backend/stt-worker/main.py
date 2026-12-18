@@ -135,7 +135,7 @@ def _normalize_audio_for_whisper(src_path: str):
                 "-ar",
                 "16000",
                 "-af",
-                "highpass=f=80,dynaudnorm=f=150:g=15",
+                "highpass=f=70,loudnorm=I=-16:TP=-1.5:LRA=11",
                 "-f",
                 "wav",
                 norm_path,
@@ -166,20 +166,20 @@ def _run_whisper_transcription(tmp_path: str, lang_code: str, hotword_terms: str
         best_of=5,
         temperature=0.0,
         condition_on_previous_text=False,
-        initial_prompt=None,
+        initial_prompt="Microsoft Teams meeting minutes, decisions, budgets in rupees, action items, owners, and deadlines.",
         hotwords=clean_hotwords,
         vad_filter=True,
         vad_parameters={
-            "min_silence_duration_ms": 500,
-            "speech_pad_ms": 250,
-            "threshold": 0.55,
+            "min_silence_duration_ms": 400,
+            "speech_pad_ms": 350,
+            "threshold": 0.38,
         },
         hallucination_silence_threshold=1.5,
-        repetition_penalty=1.15,
+        repetition_penalty=1.05,
         no_repeat_ngram_size=3,
-        no_speech_threshold=0.5,
-        log_prob_threshold=-0.85,
-        compression_ratio_threshold=2.0,
+        no_speech_threshold=0.55,
+        log_prob_threshold=-1.0,
+        compression_ratio_threshold=2.2,
     )
 
     segments = []
@@ -188,11 +188,11 @@ def _run_whisper_transcription(tmp_path: str, lang_code: str, hotword_terms: str
 
     try:
         for seg in segments_iter:
-            if getattr(seg, "no_speech_prob", 0.0) > 0.55:
+            if getattr(seg, "no_speech_prob", 0.0) > 0.6:
                 continue
-            if getattr(seg, "avg_logprob", 0.0) < -0.9:
+            if getattr(seg, "avg_logprob", 0.0) < -1.05:
                 continue
-            text = clean_segment_text(seg.text)
+            text = re.sub(r"(\d),\s+(\d{3})\b", r"\1,\2", clean_segment_text(seg.text))
             if not text:
                 continue
             normalized = text.lower()

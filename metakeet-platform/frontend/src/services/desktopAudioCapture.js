@@ -19,7 +19,7 @@ export async function createMixedParticipantAudioStream({
     audio: {
       echoCancellation: true,
       noiseSuppression: true,
-      autoGainControl: true,
+      autoGainControl: false,
       channelCount: 1,
     },
   });
@@ -37,32 +37,34 @@ export async function createMixedParticipantAudioStream({
       await audioCtx.resume().catch(() => {});
     }
     const destination = audioCtx.createMediaStreamDestination();
-    const compressor = audioCtx.createDynamicsCompressor();
-    compressor.threshold.setValueAtTime(-24, audioCtx.currentTime);
-    compressor.knee.setValueAtTime(18, audioCtx.currentTime);
-    compressor.ratio.setValueAtTime(4, audioCtx.currentTime);
-    compressor.attack.setValueAtTime(0.003, audioCtx.currentTime);
-    compressor.release.setValueAtTime(0.25, audioCtx.currentTime);
-    compressor.connect(destination);
+    // Safety brick-wall limiter only: leaves normal speech dynamics intact
+    // while preventing simultaneous mic + system talkers from clipping.
+    const limiter = audioCtx.createDynamicsCompressor();
+    limiter.threshold.setValueAtTime(-3, audioCtx.currentTime);
+    limiter.knee.setValueAtTime(3, audioCtx.currentTime);
+    limiter.ratio.setValueAtTime(12, audioCtx.currentTime);
+    limiter.attack.setValueAtTime(0.002, audioCtx.currentTime);
+    limiter.release.setValueAtTime(0.1, audioCtx.currentTime);
+    limiter.connect(destination);
 
     if (displayAudioTracks.length > 0) {
       const sysGain = audioCtx.createGain();
-      sysGain.gain.setValueAtTime(1.0, audioCtx.currentTime);
+      sysGain.gain.setValueAtTime(0.9, audioCtx.currentTime);
       const sysSource = audioCtx.createMediaStreamSource(
         new MediaStream(displayAudioTracks)
       );
       sysSource.connect(sysGain);
-      sysGain.connect(compressor);
+      sysGain.connect(limiter);
     }
 
     if (micAudioTracks.length > 0) {
       const micGain = audioCtx.createGain();
-      micGain.gain.setValueAtTime(1.6, audioCtx.currentTime);
+      micGain.gain.setValueAtTime(1.0, audioCtx.currentTime);
       const micSource = audioCtx.createMediaStreamSource(
         new MediaStream(micAudioTracks)
       );
       micSource.connect(micGain);
-      micGain.connect(compressor);
+      micGain.connect(limiter);
     }
 
     mixedAudioTracks = destination.stream.getAudioTracks();

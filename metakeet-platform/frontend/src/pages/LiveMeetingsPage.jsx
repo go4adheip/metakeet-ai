@@ -210,6 +210,7 @@ export function LiveMeetingsPage() {
 
     const flushChunk = async (force = false) => {
       if (pcmChunks.length === 0) return;
+      if (inFlight && !force) return;
       const chunksToSend = pcmChunks;
       const chunkPeak = peakRms;
       pcmChunks = [];
@@ -218,7 +219,6 @@ export function LiveMeetingsPage() {
 
       // Skip silence/room hum so Whisper never hallucinates on silent buffers
       if (chunkPeak < 0.008) return;
-      if (inFlight && !force) return;
 
       const wavBlob = encodePcmChunksToWav16k(chunksToSend, ctx.sampleRate);
       if (!wavBlob || wavBlob.size <= 4400) return;
@@ -270,6 +270,9 @@ export function LiveMeetingsPage() {
         lastVoiceAt = now;
       }
       if (rms > peakRms) peakRms = rms;
+      if (pcmChunks.length >= 300) {
+        pcmChunks.shift();
+      }
       pcmChunks.push(new Float32Array(input));
 
       const elapsed = now - chunkStartedAt;
@@ -332,7 +335,7 @@ export function LiveMeetingsPage() {
           audio: {
             echoCancellation: true,
             noiseSuppression: true,
-            autoGainControl: true,
+            autoGainControl: false,
             channelCount: 1,
           },
         });
