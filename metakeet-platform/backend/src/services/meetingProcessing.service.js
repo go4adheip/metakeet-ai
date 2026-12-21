@@ -292,11 +292,11 @@ export async function syncActionItemsFromSummary({ companyId, meetingId, summary
     let deadlineAt = null;
     const rawDeadline = String(item.deadline || "").trim();
     if (/^\d{4}-\d{2}-\d{2}/.test(rawDeadline)) {
-      deadlineAt = rawDeadline.slice(0, 10);
+      deadlineAt = `${rawDeadline.slice(0, 10)}T12:00:00.000Z`;
     } else if (rawDeadline && /\d{4}/.test(rawDeadline)) {
       const parsedMs = Date.parse(rawDeadline);
       if (Number.isFinite(parsedMs)) {
-        deadlineAt = new Date(parsedMs).toISOString().slice(0, 10);
+        deadlineAt = `${new Date(parsedMs).toISOString().slice(0, 10)}T12:00:00.000Z`;
       }
     }
 

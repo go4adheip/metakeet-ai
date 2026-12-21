@@ -4,6 +4,7 @@ import { env } from "../../config/env.js";
 import { pool } from "../../db/pool.js";
 import { authenticate } from "../../middleware/auth.js";
 import { HttpError } from "../../middleware/errorHandler.js";
+import { resolveMeetingSenderIdentity } from "../../services/meetingProcessing.service.js";
 
 const router = Router();
 router.use(authenticate);
@@ -39,8 +40,19 @@ router.post("/compose", async (req, res, next) => {
     const summary = sumRes.rows[0]?.summary || {};
     const tasks = taskRes.rows;
 
+    const sender = await resolveMeetingSenderIdentity({
+      companyId: req.companyId,
+      userId: req.user?.id || null,
+      meetingId: meeting.id,
+      senderName: req.user?.name || "",
+    });
+
     if (env.llmApiUrl) {
-      const llmRes = await fetch(`${env.llmApiUrl}/chat/completions`, {
+      const llmEndpoint =
+        env.llmProvider === "ollama" && !/\/v1$/i.test(env.llmApiUrl)
+          ? `${env.llmApiUrl}/v1/chat/completions`
+          : `${env.llmApiUrl}/chat/completions`;
+      const llmRes = await fetch(llmEndpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -52,10 +64,11 @@ router.post("/compose", async (req, res, next) => {
           messages: [
             {
               role: "user",
-              content: `Draft a professional ${mode} using ONLY these verified database records (do not invent details):\nMeeting: ${meeting.title}\nSummary: ${JSON.stringify(summary)}\nAction Items: ${JSON.stringify(tasks)}`,
+              content: `Draft a professional ${mode} using ONLY these verified database records (do not invent details). Sign off as:\nRegards,\n${sender.name}\n\nMeeting: ${meeting.title}\nSummary: ${JSON.stringify(summary)}\nAction Items: ${JSON.stringify(tasks)}`,
             },
           ],
         }),
+        signal: AbortSignal.timeout(env.llmTimeoutMs),
       });
       if (llmRes.ok) {
         const data = await llmRes.json();
@@ -93,7 +106,7 @@ router.post("/compose", async (req, res, next) => {
         ? `Meeting Minutes: ${meeting.title}`
         : `Meeting Summary and Agreed Action Items — ${meeting.title}`;
 
-    const content = `Dear Team,\n\nSummary for ${meeting.title}:\n\nKey Discussion Points:\n${keyPoints}\n\nAgreed Action Items:\n\n${actionLines}\n\nRegards,\nMETAKEET AI`;
+    const content = `Dear Team,\n\nSummary for ${meeting.title}:\n\nKey Discussion Points:\n${keyPoints}\n\nAgreed Action Items:\n\n${actionLines}\n\nRegards,\n${sender.name}`;
 
     res.json({
       provider: "database-template",

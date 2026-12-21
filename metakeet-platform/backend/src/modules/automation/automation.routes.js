@@ -140,13 +140,25 @@ export async function notifyMomReadyWebhook(payload) {
   }
 }
 
-async function resolveCompanyIdForAutomation(req) {
-  const explicit =
+export async function resolveCompanyIdForAutomation(req, runtimeEnv = env) {
+  const explicit = String(
     req.query?.companyId ||
-    req.body?.companyId ||
-    req.headers["x-company-id"] ||
-    "";
-  if (explicit) return String(explicit);
+      req.body?.companyId ||
+      req.headers?.["x-company-id"] ||
+      ""
+  ).trim();
+
+  if (runtimeEnv.automationCompanyId) {
+    if (explicit && explicit !== runtimeEnv.automationCompanyId) {
+      throw new HttpError(
+        403,
+        "Automation API key is scoped to a different company workspace."
+      );
+    }
+    return runtimeEnv.automationCompanyId;
+  }
+
+  if (explicit) return explicit;
 
   const teamsInt = await pool.query(
     `SELECT company_id AS "companyId"

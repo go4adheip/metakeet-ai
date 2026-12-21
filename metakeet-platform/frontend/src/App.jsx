@@ -20,18 +20,18 @@ import { SettingsPage } from "./pages/SettingsPage";
 import "./App.css";
 
 function WorkspaceShell() {
-  const { activePage, user, authLoading, mobileMenuOpen, setMobileMenuOpen } =
-    usePlatform();
+  const {
+    activePage,
+    user,
+    authLoading,
+    sessionValidating,
+    backendStatus,
+    mobileMenuOpen,
+    setMobileMenuOpen,
+  } = usePlatform();
 
-  if (authLoading) {
-    return (
-      <div className="auth-shell">
-        <div className="auth-card">Loading METAKEET AI workspace...</div>
-      </div>
-    );
-  }
-
-  if (!user) {
+  // Only show full login immediately when no session exists (never block on health checks).
+  if (!user && !authLoading) {
     return <AuthPage />;
   }
 
@@ -83,7 +83,31 @@ function WorkspaceShell() {
 
       <main className="main-area">
         <Topbar />
-        <div className="page-content">{renderPage()}</div>
+        <div className="page-content">
+          {authLoading || !user ? (
+            <div className="card">
+              <h3>Restoring your workspace session...</h3>
+              <p>
+                {backendStatus === "waking"
+                  ? "Backend server is waking up. This usually takes a few seconds."
+                  : backendStatus === "unreachable"
+                  ? "Backend server is currently unreachable. Check your connection or retry from the top bar."
+                  : "Verifying your session securely in the background."}
+              </p>
+            </div>
+          ) : (
+            <>
+              {sessionValidating && (
+                <div className="success-banner" style={{ marginBottom: 12 }}>
+                  {backendStatus === "waking"
+                    ? "Backend server is waking up — verifying your session in the background..."
+                    : "Syncing live workspace session..."}
+                </div>
+              )}
+              {renderPage()}
+            </>
+          )}
+        </div>
         <footer className="app-footer no-print">
           <span>© 2026 METAKEET AI</span>
           <span>Where Every Conversation Becomes Action.</span>

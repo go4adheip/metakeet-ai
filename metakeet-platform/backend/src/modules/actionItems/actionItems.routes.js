@@ -16,7 +16,7 @@ const createSchema = z.object({
   meetingId: z.string().uuid().optional().nullable(),
   deadlineAt: z.string().optional().nullable(),
   priority: z.enum(["High", "Medium", "Low"]).default("Medium"),
-  status: z.enum(["Pending", "In Progress", "Completed", "Overdue"]).default("Pending"),
+  status: z.enum(["Pending", "In Progress", "Completed", "Overdue", "Cancelled"]).default("Pending"),
 });
 
 const patchSchema = createSchema.partial();
@@ -43,6 +43,13 @@ router.get("/", async (req, res, next) => {
 router.post("/", async (req, res, next) => {
   try {
     const data = createSchema.parse(req.body);
+    if (data.meetingId) {
+      const mRes = await pool.query(
+        `SELECT id FROM meetings WHERE id = $1 AND company_id = $2 LIMIT 1`,
+        [data.meetingId, req.companyId]
+      );
+      if (!mRes.rows[0]) throw new HttpError(404, "Referenced meeting not found in this company.");
+    }
     const { rows } = await pool.query(
       `INSERT INTO action_items (company_id, meeting_id, assignee_name, department_name, title, description, deadline_at, priority, status)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
@@ -87,6 +94,13 @@ router.patch("/:id", async (req, res, next) => {
     );
     const cur = existingRes.rows[0];
     if (!cur) throw new HttpError(404, "Action item not found.");
+    if (patch.meetingId) {
+      const mRes = await pool.query(
+        `SELECT id FROM meetings WHERE id = $1 AND company_id = $2 LIMIT 1`,
+        [patch.meetingId, req.companyId]
+      );
+      if (!mRes.rows[0]) throw new HttpError(404, "Referenced meeting not found in this company.");
+    }
 
     const { rows } = await pool.query(
       `UPDATE action_items

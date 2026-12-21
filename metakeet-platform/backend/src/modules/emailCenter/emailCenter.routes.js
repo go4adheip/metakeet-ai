@@ -43,6 +43,13 @@ router.get("/drafts", async (req, res, next) => {
 router.post("/drafts", async (req, res, next) => {
   try {
     const data = draftSchema.parse(req.body);
+    if (data.meetingId) {
+      const mRes = await pool.query(
+        `SELECT id FROM meetings WHERE id = $1 AND company_id = $2 LIMIT 1`,
+        [data.meetingId, req.companyId]
+      );
+      if (!mRes.rows[0]) throw new HttpError(404, "Referenced meeting not found in this company.");
+    }
     const { rows } = await pool.query(
       `INSERT INTO email_drafts (company_id, meeting_id, created_by_user_id, subject, body, recipients_json)
        VALUES ($1,$2,$3,$4,$5,$6)
@@ -71,6 +78,16 @@ router.patch("/drafts/:id", async (req, res, next) => {
     );
     const cur = curRes.rows[0];
     if (!cur) throw new HttpError(404, "Email draft not found.");
+    if (cur.sent_at || cur.automation_status === "sent" || String(cur.status || "").startsWith("Sent via")) {
+      throw new HttpError(409, "Cannot edit an email draft that has already been sent.");
+    }
+    if (data.meetingId) {
+      const mRes = await pool.query(
+        `SELECT id FROM meetings WHERE id = $1 AND company_id = $2 LIMIT 1`,
+        [data.meetingId, req.companyId]
+      );
+      if (!mRes.rows[0]) throw new HttpError(404, "Referenced meeting not found in this company.");
+    }
 
     const { rows } = await pool.query(
       `UPDATE email_drafts

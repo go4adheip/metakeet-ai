@@ -5,7 +5,13 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "../src/app.js";
-import { env, normalizeLlmBaseUrl, normalizeSttBaseUrl } from "../src/config/env.js";
+import {
+  env,
+  normalizeLlmBaseUrl,
+  normalizeSttBaseUrl,
+  validateRuntimeConfig,
+} from "../src/config/env.js";
+import { createRateLimiter } from "../src/middleware/rateLimit.js";
 import { pool } from "../src/db/pool.js";
 import { signToken } from "../src/middleware/auth.js";
 import { encryptToken } from "../src/services/tokenCrypto.js";
@@ -28,6 +34,8 @@ import {
   getAiServicesStatus,
   getFrontendRedirectOrigin,
   resolveIntegrationStatus,
+  signOAuthState,
+  verifyOAuthState,
 } from "../src/modules/integrations/integrations.routes.js";
 import {
   checkSttWorkerHealth,
@@ -36,6 +44,7 @@ import {
 import {
   filterUpcomingMeetings,
   notifyMomReadyWebhook,
+  resolveCompanyIdForAutomation,
 } from "../src/modules/automation/automation.routes.js";
 import {
   signAutomationPayload,
@@ -823,5 +832,145 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
       env.llmModel = prevLlmModel;
       await new Promise((resolve) => mockLlm.close(resolve));
     }
+  });
+
+  it("signs and verifies HMAC OAuth state, rejects tampering and unsigned values", () => {
+    const token = signOAuthState(
+      { providerKey: "int_teams", companyId: "00000000-0000-0000-0000-000000000001" },
+      "test-oauth-secret-12345678901234567890"
+    );
+    const decoded = verifyOAuthState(token, "test-oauth-secret-12345678901234567890");
+    assert.equal(decoded.providerKey, "int_teams");
+    assert.equal(decoded.companyId, "00000000-0000-0000-0000-000000000001");
+    assert.throws(() => verifyOAuthState(token, "wrong-secret"));
+    const unsigned = Buffer.from(
+      JSON.stringify({ providerKey: "int_teams", companyId: "00000000-0000-0000-0000-000000000001" })
+    ).toString("base64url");
+    assert.throws(() => verifyOAuthState(unsigned, "test-oauth-secret-12345678901234567890"));
+  });
+
+  it("fails fast on weak JWT_SECRET in production and enforces rate limiting", () => {
+    assert.throws(() =>
+      validateRuntimeConfig({ nodeEnv: "production", jwtSecret: "dev-only-change-in-production-secret" })
+    );
+    assert.throws(() =>
+      validateRuntimeConfig({ nodeEnv: "production", jwtSecret: "too-short" })
+    );
+    assert.doesNotThrow(() =>
+      validateRuntimeConfig({ nodeEnv: "production", jwtSecret: "a".repeat(48) })
+    );
+
+    const prevEnv = env.nodeEnv;
+    try {
+      env.nodeEnv = "production";
+      assert.equal(verifyAutomationSignature("{}", "sha256=abc", ""), false);
+    } finally {
+      env.nodeEnv = prevEnv;
+    }
+
+    const limiter = createRateLimiter({ windowMs: 60_000, max: 2 });
+    const makeRes = () => ({
+      statusCode: 200,
+      headers: {},
+      setHeader(k, v) { this.headers[k] = v; },
+      status(c) { this.statusCode = c; return this; },
+      json(b) { this.body = b; return this; },
+    });
+    const req = { ip: "10.0.0.1" };
+    let nextCalls = 0;
+    limiter(req, makeRes(), () => { nextCalls += 1; });
+    limiter(req, makeRes(), () => { nextCalls += 1; });
+    const blockedRes = makeRes();
+    limiter(req, blockedRes, () => { nextCalls += 1; });
+    assert.equal(nextCalls, 2);
+    assert.equal(blockedRes.statusCode, 429);
+  });
+
+  it("isolates per-user transcription rate limits when multiple employees share one IP", async () => {
+    const userLimiter = createRateLimiter({
+      windowMs: 60_000,
+      max: 2,
+      keyGenerator: (req) => (req.user?.id ? `user:${req.user.id}` : `ip:${req.ip || "unknown"}`),
+    });
+    const makeRes = () => ({
+      statusCode: 200,
+      headers: {},
+      setHeader(k, v) { this.headers[k] = v; },
+      status(c) { this.statusCode = c; return this; },
+      json(b) { this.body = b; return this; },
+    });
+
+    const userA = { ip: "203.0.113.10", user: { id: "emp-a" } };
+    const userB = { ip: "203.0.113.10", user: { id: "emp-b" } };
+    let aOk = 0;
+    let bOk = 0;
+    userLimiter(userA, makeRes(), () => { aOk += 1; });
+    userLimiter(userA, makeRes(), () => { aOk += 1; });
+    const aBlocked = makeRes();
+    userLimiter(userA, aBlocked, () => { aOk += 1; });
+    userLimiter(userB, makeRes(), () => { bOk += 1; });
+    userLimiter(userB, makeRes(), () => { bOk += 1; });
+    assert.equal(aOk, 2);
+    assert.equal(aBlocked.statusCode, 429);
+    assert.equal(bOk, 2);
+
+    // Real Express route check: two authenticated users from same IP do NOT block each other
+    const tokA = signToken({ id: "u-nat-a", companyId: "c-nat", role: "Employee", email: "a@nat.test", name: "User A" });
+    const tokB = signToken({ id: "u-nat-b", companyId: "c-nat", role: "Employee", email: "b@nat.test", name: "User B" });
+    const sendBadFile = (tok) => {
+      const fd = new FormData();
+      fd.append("audio", new Blob(["x"], { type: "text/plain" }), "bad.exe");
+      return fetch(`${baseUrl}/api/voice-to-text/transcribe`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${tok}` },
+        body: fd,
+      });
+    };
+    const [resA, resB] = await Promise.all([sendBadFile(tokA), sendBadFile(tokB)]);
+    assert.equal(resA.status, 400);
+    assert.equal(resB.status, 400);
+    assert.equal(resA.headers.get("x-ratelimit-limit"), "60");
+    assert.equal(resB.headers.get("x-ratelimit-limit"), "60");
+    assert.equal(resA.headers.get("x-ratelimit-remaining"), "59");
+    assert.equal(resB.headers.get("x-ratelimit-remaining"), "59");
+  });
+
+  it("enforces strict AUTOMATION_COMPANY_ID isolation and rejects header/query/body overrides", async () => {
+    const pinnedEnv = { automationCompanyId: "11111111-1111-4111-8111-111111111111" };
+    assert.equal(
+      await resolveCompanyIdForAutomation({ headers: {}, query: {}, body: {} }, pinnedEnv),
+      "11111111-1111-4111-8111-111111111111"
+    );
+    assert.equal(
+      await resolveCompanyIdForAutomation(
+        { headers: { "x-company-id": "11111111-1111-4111-8111-111111111111" }, query: {}, body: {} },
+        pinnedEnv
+      ),
+      "11111111-1111-4111-8111-111111111111"
+    );
+    await assert.rejects(
+      () =>
+        resolveCompanyIdForAutomation(
+          { headers: { "x-company-id": "22222222-2222-4222-8222-222222222222" }, query: {}, body: {} },
+          pinnedEnv
+        ),
+      (err) => err.status === 403
+    );
+    await assert.rejects(
+      () =>
+        resolveCompanyIdForAutomation(
+          { headers: {}, query: { companyId: "22222222-2222-4222-8222-222222222222" }, body: {} },
+          pinnedEnv
+        ),
+      (err) => err.status === 403
+    );
+    await assert.rejects(
+      () =>
+        resolveCompanyIdForAutomation(
+          { headers: {}, query: {}, body: { companyId: "22222222-2222-4222-8222-222222222222" } },
+          pinnedEnv
+        ),
+      (err) => err.status === 403
+    );
   });
 });

@@ -44,6 +44,14 @@ In Render → `metakeet-platform-api` → **Environment**:
 - `AZURE_CLIENT_SECRET` = `<your secret>`
 - `MICROSOFT_REDIRECT_URI` = `https://metakeet-platform-api.onrender.com/api/integrations/microsoft/callback`
 - *(Optional)* `STT_API_URL`, `LLM_API_URL`, `OCR_API_URL` = your hosted HTTPS AI worker / Ollama endpoints.
+- **Automation & Security (Required for Production):**
+  - `JWT_SECRET` = strong random secret (minimum 32 characters; server fails fast in production otherwise).
+  - `N8N_WEBHOOK_SECRET` = strong shared HMAC-SHA256 secret between Render and n8n (fails closed in production if unset).
+  - `AUTOMATION_API_KEY` = shared automation key for n8n requests.
+  - `AUTOMATION_COMPANY_ID` = exact PostgreSQL UUID of the company workspace this automation key is allowed to access. When set, any conflicting `x-company-id` header, query, or body `companyId` is rejected with HTTP `403`.
+  - `OCR_API_KEY` = optional dedicated key for a separate OCR service (falls back to `STT_API_KEY` if unset).
+- **Local Windows Desktop Companion (`DESKTOP_AGENT_TOKEN`):**
+  - Authentication is **mandatory** on protected local companion endpoints (`GET /api/teams-status` and `POST /api/meeting-trigger`). Pass `DESKTOP_AGENT_TOKEN` to Electron & local n8n workflows via environment variable (never expose it in frontend code or logs). If unset, Electron auto-generates and persists a random 32-byte token under its `userData` directory (`desktop-agent.token`, mode `0600`).
 
 In **Azure Portal → App Registrations → Authentication → Web → Redirect URIs**:
 - Add `https://metakeet-platform-api.onrender.com/api/integrations/microsoft/callback`.

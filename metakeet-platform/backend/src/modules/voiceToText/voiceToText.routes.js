@@ -7,6 +7,7 @@ import { env } from "../../config/env.js";
 import { pool } from "../../db/pool.js";
 import { authenticate } from "../../middleware/auth.js";
 import { HttpError } from "../../middleware/errorHandler.js";
+import { createRateLimiter } from "../../middleware/rateLimit.js";
 import { writeAuditLog } from "../../services/audit.js";
 import {
   checkSttWorkerHealth,
@@ -16,9 +17,32 @@ import {
 const router = Router();
 router.use(authenticate);
 
+// Authenticated per-user rate limit sized for continuous live PCM streaming
+// (~6–13 chunks/min per active meeting plus ad-hoc dictation) without blocking
+// multiple employees sharing the same office NAT IP.
+const transcribeLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 60,
+  message: "Transcription rate limit reached for your account. Please wait a moment.",
+  keyGenerator: (req) =>
+    req.user?.id ? `user:${req.user.id}` : `ip:${req.ip || "unknown"}`,
+});
+
 const tempDir = path.resolve(env.mediaStorageDir, "stt-temp");
 fs.mkdirSync(tempDir, { recursive: true });
-const upload = multer({ dest: tempDir, limits: { fileSize: 50 * 1024 * 1024 } });
+const ALLOWED_AUDIO_EXT = new Set([".webm", ".wav", ".mp3", ".m4a", ".ogg", ".flac", ".aac", ".mp4", ".opus"]);
+const upload = multer({
+  dest: tempDir,
+  limits: { fileSize: 50 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    const mime = String(file.mimetype || "").toLowerCase();
+    if (mime.startsWith("audio/") || mime.startsWith("video/") || ALLOWED_AUDIO_EXT.has(ext)) {
+      return cb(null, true);
+    }
+    return cb(new HttpError(400, "Unsupported audio file format."));
+  },
+});
 
 const saveNoteSchema = z.object({
   title: z.string().min(1).max(180).default("Voice Dictation"),
@@ -48,13 +72,16 @@ router.get("/status", async (_req, res) => {
 
 router.get("/notes", async (req, res, next) => {
   try {
+    const isAdmin = ["Super Admin", "Company Admin"].includes(req.user.role);
+    const includeCompany = isAdmin && req.query?.scope === "company";
     const { rows } = await pool.query(
-      `SELECT id, title, language, source, transcript_text AS "transcriptText",
+      `SELECT id, user_id AS "userId", title, language, source, transcript_text AS "transcriptText",
               duration_seconds AS "durationSeconds", created_at AS "createdAt"
        FROM voice_notes
        WHERE company_id = $1
+         ${includeCompany ? "" : "AND user_id = $2"}
        ORDER BY created_at DESC`,
-      [req.companyId]
+      includeCompany ? [req.companyId] : [req.companyId, req.user.id]
     );
     res.json({ notes: rows });
   } catch (err) {
@@ -98,7 +125,7 @@ router.post("/notes", async (req, res, next) => {
   }
 });
 
-router.post("/transcribe", upload.single("audio"), async (req, res, next) => {
+router.post("/transcribe", transcribeLimiter, upload.single("audio"), async (req, res, next) => {
   try {
     if (!req.file) {
       throw new HttpError(400, "Audio file is required under field 'audio'.");
@@ -142,9 +169,13 @@ router.post("/transcribe", upload.single("audio"), async (req, res, next) => {
 
 router.delete("/notes/:id", async (req, res, next) => {
   try {
+    const isAdmin = ["Super Admin", "Company Admin"].includes(req.user.role);
     const { rowCount } = await pool.query(
-      `DELETE FROM voice_notes WHERE id = $1 AND company_id = $2`,
-      [req.params.id, req.companyId]
+      `DELETE FROM voice_notes
+       WHERE id = $1 AND company_id = $2 ${isAdmin ? "" : "AND user_id = $3"}`,
+      isAdmin
+        ? [req.params.id, req.companyId]
+        : [req.params.id, req.companyId, req.user.id]
     );
     if (rowCount === 0) throw new HttpError(404, "Voice note not found.");
     res.json({ deleted: true });

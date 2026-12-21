@@ -12,10 +12,16 @@ export function PlatformProvider({ children }) {
     }
     return "Dashboard";
   });
-  const [user, setUser] = useState(null);
-  const [company, setCompany] = useState(null);
-  const [authLoading, setAuthLoading] = useState(true);
+  const initialSession = (() => platformApi.getCachedSession())();
+  const [user, setUser] = useState(() => initialSession?.user || null);
+  const [company, setCompany] = useState(() => initialSession?.company || null);
+  const [sessionValidating, setSessionValidating] = useState(() => Boolean(platformApi.token));
+  // Never block the login screen or cached workspace shell behind health checks.
+  const [authLoading, setAuthLoading] = useState(
+    () => Boolean(platformApi.token && !initialSession)
+  );
   const [health, setHealth] = useState({ status: "checking", postgresql: null });
+  const [backendStatus, setBackendStatus] = useState("checking"); // checking | waking | connected | unreachable
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [pendingMeetingTrigger, setPendingMeetingTrigger] = useState(null);
   const [teamsMonitorState, setTeamsMonitorState] = useState(null);
@@ -35,38 +41,100 @@ export function PlatformProvider({ children }) {
     }
   };
 
-  const checkHealth = useCallback(async () => {
+  const checkHealth = useCallback(async ({ allowRetry = true } = {}) => {
     try {
-      const h = await platformApi.health();
+      const h = await platformApi.health(12000);
       setHealth(h);
-    } catch (err) {
+      setBackendStatus(h?.postgresql?.connected ? "connected" : "unreachable");
+      return h;
+    } catch (firstErr) {
+      if (allowRetry) {
+        setBackendStatus("waking");
+        try {
+          // One longer retry handles Render Free cold-start wakeup cleanly
+          const h2 = await platformApi.health(25000);
+          setHealth(h2);
+          setBackendStatus(h2?.postgresql?.connected ? "connected" : "unreachable");
+          return h2;
+        } catch (retryErr) {
+          setHealth({
+            status: "unreachable",
+            postgresql: { connected: false, error: retryErr.message },
+          });
+          setBackendStatus("unreachable");
+          return null;
+        }
+      }
       setHealth({
         status: "unreachable",
-        postgresql: { connected: false, error: err.message },
+        postgresql: { connected: false, error: firstErr.message },
       });
+      setBackendStatus("unreachable");
+      return null;
     }
   }, []);
 
   useEffect(() => {
     let active = true;
-    async function bootstrap() {
-      await checkHealth();
-      if (platformApi.token) {
-        try {
-          const res = await platformApi.me();
-          if (active) {
-            setUser(res.user);
-            setCompany(res.company);
-          }
-        } catch {
+
+    async function validateSession() {
+      if (!platformApi.token) {
+        if (active) {
+          setSessionValidating(false);
+          setAuthLoading(false);
+        }
+        return;
+      }
+
+      const attemptMe = async (timeoutMs) => {
+        const res = await platformApi.me(timeoutMs);
+        if (active) {
+          setUser(res.user);
+          setCompany(res.company);
+          platformApi.setCachedSession(res.user, res.company);
+        }
+      };
+
+      try {
+        await attemptMe(12000);
+      } catch (err) {
+        // Clear token ONLY on real auth failures (401/403), never on transient cold-start timeouts
+        if (err?.status === 401 || err?.status === 403) {
           platformApi.setToken(null);
+          if (active) {
+            setUser(null);
+            setCompany(null);
+          }
+        } else {
+          try {
+            await attemptMe(25000);
+          } catch (retryErr) {
+            if (retryErr?.status === 401 || retryErr?.status === 403) {
+              platformApi.setToken(null);
+              if (active) {
+                setUser(null);
+                setCompany(null);
+              }
+            }
+          }
+        }
+      } finally {
+        if (active) {
+          setSessionValidating(false);
+          setAuthLoading(false);
         }
       }
-      if (active) setAuthLoading(false);
     }
-    bootstrap();
+
+    // Run backend health probe and session validation in parallel (never sequentially)
+    const timer = setTimeout(() => {
+      if (!active) return;
+      Promise.allSettled([checkHealth({ allowRetry: true }), validateSession()]);
+    }, 0);
+
     return () => {
       active = false;
+      clearTimeout(timer);
     };
   }, [checkHealth]);
 
@@ -124,16 +192,20 @@ export function PlatformProvider({ children }) {
   const signIn = async (credentials) => {
     const res = await platformApi.login(credentials);
     platformApi.setToken(res.token);
+    platformApi.setCachedSession(res.user, res.company);
     setUser(res.user);
     setCompany(res.company);
+    setBackendStatus("connected");
     return res;
   };
 
   const registerWorkspace = async (payload) => {
     const res = await platformApi.register(payload);
     platformApi.setToken(res.token);
+    platformApi.setCachedSession(res.user, res.company);
     setUser(res.user);
     setCompany(res.company);
+    setBackendStatus("connected");
     return res;
   };
 
@@ -158,7 +230,9 @@ export function PlatformProvider({ children }) {
         company,
         setCompany,
         authLoading,
+        sessionValidating,
         health,
+        backendStatus,
         checkHealth,
         signIn,
         registerWorkspace,

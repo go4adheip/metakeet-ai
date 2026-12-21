@@ -105,6 +105,8 @@
       "parameters": {
         "method": "POST",
         "url": "http://127.0.0.1:5714/api/meeting-trigger",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ id: $json.trigger.id, graphEventId: $json.trigger.graphEventId, title: $json.trigger.title, startTime: $json.trigger.startTime, endTime: $json.trigger.endTime, joinUrl: $json.trigger.joinUrl, source: 'n8n-community' }) }}",
@@ -114,7 +116,13 @@
       "name": "Activate Windows Desktop Companion",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1420, 200]
+      "position": [1420, 200],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "metakeetDesktopAuth1",
+          "name": "METAKEET Desktop Agent Auth"
+        }
+      }
     },
     {
       "parameters": {

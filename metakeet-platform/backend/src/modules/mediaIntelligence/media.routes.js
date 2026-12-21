@@ -28,7 +28,27 @@ const storage = multer.diskStorage({
   },
 });
 
-const upload = multer({ storage, limits: { fileSize: 150 * 1024 * 1024 } });
+const ALLOWED_MEDIA_EXT = new Set([
+  ".webm", ".wav", ".mp3", ".m4a", ".ogg", ".flac", ".aac", ".mp4", ".mov", ".mkv", ".opus",
+  ".png", ".jpg", ".jpeg", ".webp",
+]);
+const upload = multer({
+  storage,
+  limits: { fileSize: 150 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    const mime = String(file.mimetype || "").toLowerCase();
+    if (
+      mime.startsWith("audio/") ||
+      mime.startsWith("video/") ||
+      mime.startsWith("image/") ||
+      ALLOWED_MEDIA_EXT.has(ext)
+    ) {
+      return cb(null, true);
+    }
+    return cb(new HttpError(400, "Unsupported media or image file format."));
+  },
+});
 
 router.get("/recordings", async (req, res, next) => {
   try {
@@ -73,6 +93,17 @@ router.post("/recordings/upload", upload.single("media"), async (req, res, next)
     const recordingType = allowed.includes(req.body?.recordingType)
       ? req.body.recordingType
       : "audio_only";
+
+    if (req.body?.meetingId) {
+      const mtgCheck = await pool.query(
+        `SELECT id FROM meetings WHERE id = $1 AND company_id = $2 LIMIT 1`,
+        [req.body.meetingId, req.companyId]
+      );
+      if (!mtgCheck.rows[0]) {
+        fs.promises.unlink(req.file.path).catch(() => {});
+        throw new HttpError(404, "Referenced meeting not found in this company.");
+      }
+    }
 
     const compRes = await pool.query(
       `SELECT retention_days AS "retentionDays" FROM companies WHERE id = $1`,
@@ -271,9 +302,10 @@ router.post("/screen-ocr", upload.single("frame"), async (req, res, next) => {
       req.file.originalname || "frame.png"
     );
 
+    const ocrKey = env.ocrApiKey || env.sttApiKey;
     const upstream = await fetch(`${env.ocrApiUrl}/extract`, {
       method: "POST",
-      headers: env.sttApiKey ? { Authorization: `Bearer ${env.sttApiKey}` } : undefined,
+      headers: ocrKey ? { Authorization: `Bearer ${ocrKey}` } : undefined,
       body: form,
     });
     if (!upstream.ok) {

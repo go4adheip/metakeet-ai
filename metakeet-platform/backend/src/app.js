@@ -4,6 +4,7 @@ import helmet from "helmet";
 import { env } from "./config/env.js";
 import { verifyDatabaseConnection } from "./db/pool.js";
 import { errorHandler } from "./middleware/errorHandler.js";
+import { createRateLimiter } from "./middleware/rateLimit.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 import voiceToTextRoutes from "./modules/voiceToText/voiceToText.routes.js";
 import meetingsRoutes from "./modules/meetings/meetings.routes.js";
@@ -86,6 +87,23 @@ export function createApp() {
 
   app.get("/health", handleHealth);
   app.get("/api/health", handleHealth);
+
+  const authLimiter = createRateLimiter({
+    windowMs: 15 * 60_000,
+    max: 40,
+    message: "Too many authentication attempts. Please wait before retrying.",
+  });
+  const heavyAiLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 30,
+    message: "Too many transcription or AI processing requests. Please slow down.",
+  });
+
+  app.use("/api/auth/login", authLimiter);
+  app.use("/api/auth/register", authLimiter);
+  app.use("/api/media/recordings/upload", heavyAiLimiter);
+  app.use("/api/media/screen-ocr", heavyAiLimiter);
+  app.use("/api/ai-writer/compose", heavyAiLimiter);
 
   app.use("/api/auth", authRoutes);
   app.use("/api/voice-to-text", voiceToTextRoutes);

@@ -20,7 +20,9 @@ export function verifyAutomationSignature(
   signatureHeader = "",
   secret = env.n8nWebhookSecret || env.automationApiKey
 ) {
-  if (!secret) return true;
+  if (!secret) {
+    return env.nodeEnv !== "production";
+  }
   const expected = signAutomationPayload(rawJson, secret);
   const a = Buffer.from(String(signatureHeader || ""));
   const b = Buffer.from(expected);

@@ -47,7 +47,45 @@ let lastTeamsState = {
 };
 
 const DESKTOP_AGENT_PORT = Number(process.env.DESKTOP_AGENT_PORT) || 5714;
-const DESKTOP_AGENT_TOKEN = (process.env.DESKTOP_AGENT_TOKEN || "").trim();
+let desktopAgentToken = (process.env.DESKTOP_AGENT_TOKEN || "").trim();
+let desktopAgentTokenSource = desktopAgentToken ? "env" : "pending";
+
+function resolveDesktopAgentToken() {
+  if (desktopAgentToken) return desktopAgentToken;
+  const userDataDir = app.getPath("userData");
+  fs.mkdirSync(userDataDir, { recursive: true });
+  const tokenFile = path.join(userDataDir, "desktop-agent.token");
+  try {
+    if (fs.existsSync(tokenFile)) {
+      const existing = fs.readFileSync(tokenFile, "utf8").trim();
+      if (existing.length >= 32) {
+        desktopAgentToken = existing;
+        desktopAgentTokenSource = "generated";
+        return desktopAgentToken;
+      }
+    }
+  } catch {
+    // Fall through to regenerate
+  }
+  const generated = crypto.randomBytes(32).toString("hex");
+  fs.writeFileSync(tokenFile, generated, { encoding: "utf8", mode: 0o600 });
+  desktopAgentToken = generated;
+  desktopAgentTokenSource = "generated";
+  return desktopAgentToken;
+}
+
+function isAuthorizedDesktopRequest(req, expectedToken) {
+  if (!expectedToken) return false;
+  const hdr = req.headers["x-desktop-token"] || "";
+  const bearer = String(req.headers.authorization || "")
+    .replace(/^Bearer\s+/i, "")
+    .trim();
+  const candidate = String(hdr || bearer).trim();
+  const a = Buffer.from(candidate);
+  const b = Buffer.from(expectedToken);
+  if (a.length === 0 || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
@@ -210,8 +248,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 
 function ensureProbeProcess() {
   if (teamsProbeProc && !teamsProbeProc.killed) return teamsProbeProc;
-  const probeScriptPath = path.join(os.tmpdir(), "metakeet-teams-audio-probe.ps1");
-  fs.writeFileSync(probeScriptPath, WIN32_PROBE_SCRIPT, "utf8");
+  const probeDir = app.getPath("userData") || os.tmpdir();
+  fs.mkdirSync(probeDir, { recursive: true });
+  const probeScriptPath = path.join(probeDir, "metakeet-teams-audio-probe.ps1");
+  fs.writeFileSync(probeScriptPath, WIN32_PROBE_SCRIPT, { encoding: "utf8", mode: 0o600 });
   teamsProbeProc = spawn(
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", probeScriptPath],
@@ -430,11 +470,31 @@ function createSystemTray() {
   }
 }
 
+const ALLOWED_WEB_ORIGINS = new Set([
+  "https://metakeet-ai-web.vercel.app",
+  "http://127.0.0.1:5174",
+  "http://localhost:5174",
+]);
+
+function isTrustedAppUrl(rawUrl = "") {
+  try {
+    const parsed = new URL(String(rawUrl || ""));
+    return ALLOWED_WEB_ORIGINS.has(parsed.origin);
+  } catch {
+    return false;
+  }
+}
+
 function startCompanionHttpServer() {
   if (companionServer) return;
+  const activeToken = resolveDesktopAgentToken();
 
   companionServer = http.createServer((req, res) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
+    const reqOrigin = String(req.headers.origin || "");
+    if (ALLOWED_WEB_ORIGINS.has(reqOrigin)) {
+      res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      res.setHeader("Vary", "Origin");
+    }
     res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Desktop-Token");
 
@@ -452,14 +512,19 @@ function startCompanionHttpServer() {
           service: "metakeet-desktop-companion",
           platform: process.platform,
           port: DESKTOP_AGENT_PORT,
-          teamsMonitor: lastTeamsState,
-          authRequired: Boolean(DESKTOP_AGENT_TOKEN),
+          authRequired: true,
+          tokenSource: desktopAgentTokenSource,
         })
       );
       return;
     }
 
     if (req.url === "/api/teams-status" && req.method === "GET") {
+      if (!isAuthorizedDesktopRequest(req, activeToken)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized desktop companion token" }));
+        return;
+      }
       inspectWindowsTeamsState(activeMonitorTarget?.title || "").then((snap) => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ...snap, monitoring: Boolean(monitorTimer) }));
@@ -468,17 +533,10 @@ function startCompanionHttpServer() {
     }
 
     if (req.url === "/api/meeting-trigger" && req.method === "POST") {
-      if (DESKTOP_AGENT_TOKEN) {
-        const hdr = req.headers["x-desktop-token"] || "";
-        const bearer = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
-        const candidate = String(hdr || bearer);
-        const a = Buffer.from(candidate);
-        const b = Buffer.from(DESKTOP_AGENT_TOKEN);
-        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-          res.writeHead(401, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: "Unauthorized desktop companion token" }));
-          return;
-        }
+      if (!isAuthorizedDesktopRequest(req, activeToken)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized desktop companion token" }));
+        return;
       }
 
       let body = "";
@@ -652,10 +710,7 @@ ipcMain.handle("metakeet:set-auth-session", (_event, payload = {}) => {
 app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
     const url = webContents?.getURL?.() || "";
-    const trustedOrigin =
-      url.startsWith("https://metakeet-ai-web.vercel.app") ||
-      url.startsWith("http://127.0.0.1") ||
-      url.startsWith("http://localhost");
+    const trustedOrigin = isTrustedAppUrl(url);
     const allowed = new Set(["media", "display-capture", "audioCapture", "notifications", "clipboard-read", "clipboard-sanitized-write"]);
     callback(Boolean(trustedOrigin && allowed.has(permission)));
   });
@@ -679,7 +734,21 @@ app.whenReady().then(() => {
   registerGlobalDictationShortcut();
   startCompanionHttpServer();
   startBackendTriggerPoller();
-  startTeamsMonitor();
+
+  // Defer PowerShell Core Audio probe compilation until after first paint so
+  // Electron shows the workspace window immediately without CPU contention.
+  let monitorStarted = false;
+  const startMonitorOnce = () => {
+    if (monitorStarted) return;
+    monitorStarted = true;
+    startTeamsMonitor();
+  };
+  if (mainWindow) {
+    mainWindow.webContents.once("did-finish-load", () => {
+      setTimeout(startMonitorOnce, 300);
+    });
+  }
+  setTimeout(startMonitorOnce, 2000);
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {

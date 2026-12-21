@@ -1,8 +1,9 @@
 import { createApp } from "./app.js";
-import { env } from "./config/env.js";
+import { env, validateRuntimeConfig } from "./config/env.js";
 import { verifyDatabaseConnection } from "./db/pool.js";
 import { runStartupRecordingCleanup } from "./services/recordingCleanup.service.js";
 
+validateRuntimeConfig();
 const app = createApp();
 
 app.listen(env.port, env.host, async () => {

@@ -58,6 +58,7 @@ export const env = {
   ocrApiUrl: stripTrailingSlash(
     process.env.OCR_API_URL || process.env.OCR_SERVICE_URL
   ),
+  ocrApiKey: process.env.OCR_API_KEY || "",
   azureTenantId: process.env.AZURE_TENANT_ID || "",
   azureClientId: process.env.AZURE_CLIENT_ID || "",
   azureClientSecret: process.env.AZURE_CLIENT_SECRET || "",
@@ -75,9 +76,21 @@ export const env = {
     process.env.GOOGLE_REDIRECT_URI ||
     "http://127.0.0.1:5060/api/integrations/google/callback",
   automationApiKey: process.env.AUTOMATION_API_KEY || "",
+  automationCompanyId: String(process.env.AUTOMATION_COMPANY_ID || "").trim(),
   n8nWebhookSecret: process.env.N8N_WEBHOOK_SECRET || "",
   n8nMomWebhookUrl: stripTrailingSlash(
     process.env.N8N_MEETING_COMPLETED_WEBHOOK_URL ||
       process.env.N8N_MOM_WEBHOOK_URL
   ),
 };
+
+export function validateRuntimeConfig(runtimeEnv = env) {
+  if (runtimeEnv.nodeEnv === "production") {
+    const secret = String(runtimeEnv.jwtSecret || "").trim();
+    if (!secret || secret === "dev-only-change-in-production-secret" || secret.length < 32) {
+      throw new Error(
+        "FATAL: JWT_SECRET must be set to a strong random secret (>= 32 chars) in production."
+      );
+    }
+  }
+}

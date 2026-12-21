@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
 import { env } from "../../config/env.js";
@@ -20,6 +21,52 @@ import {
 
 const router = Router();
 const MS_PROVIDERS = new Set(["int_teams", "int_m365", "int_outlook"]);
+const OAUTH_STATE_TTL_MS = 15 * 60_000;
+
+export function signOAuthState(payload, secret = env.jwtSecret) {
+  const body = Buffer.from(
+    JSON.stringify({
+      providerKey: payload.providerKey,
+      companyId: payload.companyId,
+      nonce: crypto.randomBytes(12).toString("hex"),
+      exp: Date.now() + OAUTH_STATE_TTL_MS,
+    })
+  ).toString("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(body).digest("base64url");
+  return `${body}.${sig}`;
+}
+
+export function verifyOAuthState(stateStr, secret = env.jwtSecret) {
+  const raw = String(stateStr || "");
+  const dotIdx = raw.lastIndexOf(".");
+  if (dotIdx <= 0) {
+    throw new HttpError(400, "Invalid or unsigned OAuth state parameter.");
+  }
+  const body = raw.slice(0, dotIdx);
+  const sig = raw.slice(dotIdx + 1);
+  const expectedSig = crypto
+    .createHmac("sha256", secret)
+    .update(body)
+    .digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    throw new HttpError(400, "OAuth state signature verification failed.");
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+  } catch {
+    throw new HttpError(400, "Malformed OAuth state payload.");
+  }
+  if (!parsed?.companyId || !parsed?.providerKey) {
+    throw new HttpError(400, "Incomplete OAuth state payload.");
+  }
+  if (!Number.isFinite(Number(parsed.exp)) || Date.now() > Number(parsed.exp)) {
+    throw new HttpError(400, "OAuth authorization session expired. Please try again.");
+  }
+  return parsed;
+}
 
 export function getFrontendRedirectOrigin(frontendOrigin = env.frontendOrigin) {
   const first = String(frontendOrigin || "http://localhost:5174")
@@ -65,9 +112,7 @@ function buildAuthorizeCheck(
           : "openid profile offline_access User.Read Calendars.Read OnlineMeetings.Read OnlineMeetingTranscript.Read.All"
         : "openid profile offline_access User.Read";
 
-    const state = Buffer.from(JSON.stringify({ providerKey, companyId })).toString(
-      "base64url"
-    );
+    const state = signOAuthState({ providerKey, companyId });
 
     let authorizeUrl = null;
     if (missing.length === 0) {
@@ -317,7 +362,7 @@ router.get("/microsoft/callback", async (req, res, next) => {
     }
     if (!code || !state) throw new HttpError(400, "Missing code or state.");
 
-    const parsed = JSON.parse(Buffer.from(String(state), "base64url").toString("utf8"));
+    const parsed = verifyOAuthState(state);
     const [intRes, compRes] = await Promise.all([
       pool.query(
         `SELECT config_json AS config FROM integrations WHERE company_id = $1 AND provider_key = $2`,
@@ -491,13 +536,18 @@ router.get("/microsoft/callback", async (req, res, next) => {
   }
 });
 
-router.get("/google/callback", async (req, res, next) => {
+router.get("/google/callback", async (req, res) => {
+  const targetOrigin = getFrontendRedirectOrigin();
   try {
     const { code, state, error } = req.query;
-    if (error) throw new HttpError(400, String(error));
+    if (error) {
+      return res.redirect(
+        `${targetOrigin}/?oauthError=${encodeURIComponent(String(error))}`
+      );
+    }
     if (!code || !state) throw new HttpError(400, "Missing code or state.");
 
-    const parsed = JSON.parse(Buffer.from(String(state), "base64url").toString("utf8"));
+    const parsed = verifyOAuthState(state);
     const intRes = await pool.query(
       `SELECT config_json AS config FROM integrations WHERE company_id = $1 AND provider_key = $2`,
       [parsed.companyId, parsed.providerKey]
@@ -531,12 +581,25 @@ router.get("/google/callback", async (req, res, next) => {
       [parsed.companyId, parsed.providerKey, encryptToken(storedTokens)]
     );
 
-    const targetOrigin = getFrontendRedirectOrigin();
+    await writeAuditLog({
+      companyId: parsed.companyId,
+      actorName: "Google OAuth",
+      actorRole: "OAuth",
+      action: "GOOGLE_OAUTH_CONNECTED",
+      target: parsed.providerKey,
+      detail: "Connected Google OAuth integration via signed state",
+      ipAddress: req.ip,
+    });
+
     res.redirect(
       `${targetOrigin}/?oauthConnected=${encodeURIComponent(parsed.providerKey)}`
     );
   } catch (err) {
-    next(err);
+    return res.redirect(
+      `${targetOrigin}/?oauthError=${encodeURIComponent(
+        err?.message || "Google OAuth callback failed."
+      )}`
+    );
   }
 });
 

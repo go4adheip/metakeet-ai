@@ -3,7 +3,7 @@ import { AudioLines, Database, Lock, RefreshCw, ShieldCheck } from "lucide-react
 import { usePlatform } from "../context/platformStore";
 
 export function AuthPage() {
-  const { signIn, registerWorkspace, health, checkHealth } = usePlatform();
+  const { signIn, registerWorkspace, health, backendStatus, checkHealth } = usePlatform();
   const [mode, setMode] = useState("login"); // login | register
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -64,11 +64,15 @@ export function AuthPage() {
           <span>
             {pgConnected
               ? "PostgreSQL Connected — Ready for company authentication."
+              : backendStatus === "waking"
+              ? "Backend server is waking up (Render cold start). You can enter your credentials now."
+              : backendStatus === "checking"
+              ? "Connecting to backend & PostgreSQL..."
               : `PostgreSQL Not Connected (${
                   health?.postgresql?.error || "Backend API unreachable"
                 }). Start PostgreSQL & run migrations first.`}
           </span>
-          <button type="button" className="icon-btn" onClick={checkHealth} title="Recheck PostgreSQL">
+          <button type="button" className="icon-btn" onClick={() => checkHealth({ allowRetry: true })} title="Recheck PostgreSQL">
             <RefreshCw size={13} />
           </button>
         </div>

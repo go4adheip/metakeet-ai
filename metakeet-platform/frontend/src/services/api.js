@@ -35,6 +35,26 @@ export function getBackendOrigin() {
   return window.location.origin;
 }
 
+const SESSION_CACHE_KEY = "metakeet_v2_session_cache";
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      const timeoutErr = new Error("Request timed out while waiting for the backend server.");
+      timeoutErr.name = "TimeoutError";
+      timeoutErr.isTimeout = true;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 class PlatformApi {
   constructor() {
     this.token =
@@ -43,23 +63,75 @@ class PlatformApi {
         : null;
   }
 
+  getCachedSession() {
+    if (typeof window === "undefined" || !this.token) return null;
+    try {
+      const raw = window.localStorage.getItem(SESSION_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed?.user?.id && parsed?.company?.id) return parsed;
+    } catch {
+      // Ignore malformed cache
+    }
+    return null;
+  }
+
+  setCachedSession(user, company) {
+    if (typeof window === "undefined") return;
+    if (user && company) {
+      window.localStorage.setItem(
+        SESSION_CACHE_KEY,
+        JSON.stringify({
+          user: {
+            id: user.id,
+            companyId: user.companyId,
+            name: user.name,
+            email: user.email,
+            role: user.role,
+            title: user.title,
+            status: user.status,
+          },
+          company: {
+            id: company.id,
+            name: company.name,
+            domain: company.domain,
+            industry: company.industry,
+            planName: company.planName,
+            retentionDays: company.retentionDays,
+            settings: company.settings,
+          },
+        })
+      );
+    } else {
+      window.localStorage.removeItem(SESSION_CACHE_KEY);
+    }
+  }
+
   setToken(token) {
     this.token = token;
     if (typeof window !== "undefined") {
-      if (token) window.localStorage.setItem("metakeet_v2_token", token);
-      else window.localStorage.removeItem("metakeet_v2_token");
+      if (token) {
+        window.localStorage.setItem("metakeet_v2_token", token);
+      } else {
+        window.localStorage.removeItem("metakeet_v2_token");
+        window.localStorage.removeItem(SESSION_CACHE_KEY);
+      }
     }
   }
 
-  async request(path, { method = "GET", body } = {}) {
-    const res = await fetch(`${API_BASE}${path}`, {
-      method,
-      headers: {
-        "Content-Type": "application/json",
-        ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+  async request(path, { method = "GET", body, timeoutMs = 20000 } = {}) {
+    const res = await fetchWithTimeout(
+      `${API_BASE}${path}`,
+      {
+        method,
+        headers: {
+          "Content-Type": "application/json",
+          ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
+      timeoutMs
+    );
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const err = new Error(data.message || data.error || `HTTP ${res.status}`);
@@ -69,14 +141,18 @@ class PlatformApi {
     return data;
   }
 
-  async uploadForm(path, formData) {
-    const res = await fetch(`${API_BASE}${path}`, {
-      method: "POST",
-      headers: {
-        ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+  async uploadForm(path, formData, { timeoutMs = 180000 } = {}) {
+    const res = await fetchWithTimeout(
+      `${API_BASE}${path}`,
+      {
+        method: "POST",
+        headers: {
+          ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+        },
+        body: formData,
       },
-      body: formData,
-    });
+      timeoutMs
+    );
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const err = new Error(data.message || data.error || `HTTP ${res.status}`);
@@ -86,8 +162,8 @@ class PlatformApi {
     return data;
   }
 
-  async health() {
-    const res = await fetch(`${API_BASE}/health`);
+  async health(timeoutMs = 12000) {
+    const res = await fetchWithTimeout(`${API_BASE}/health`, {}, timeoutMs);
     const data = await res.json().catch(() => null);
     if (!data || typeof data.postgresql !== "object") {
       throw new Error(
@@ -105,8 +181,8 @@ class PlatformApi {
   login(payload) {
     return this.request("/auth/login", { method: "POST", body: payload });
   }
-  me() {
-    return this.request("/auth/me");
+  me(timeoutMs = 12000) {
+    return this.request("/auth/me", { timeoutMs });
   }
 
   // Dashboard & Team Analytics

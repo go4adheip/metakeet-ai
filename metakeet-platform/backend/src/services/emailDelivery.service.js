@@ -60,6 +60,55 @@ async function refreshOutlookAccessToken({ companyId, integ, tokenData }) {
   return nextTokens.access_token;
 }
 
+function encodeMimeHeaderUtf8(value = "") {
+  const clean = String(value || "").replace(/[\r\n]+/g, " ").trim();
+  if (/^[\x20-\x7E]*$/.test(clean)) return clean;
+  return `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`;
+}
+
+async function refreshGmailAccessToken({ companyId, integ, tokenData }) {
+  const cfg = integ.config || {};
+  const clientId = cfg.clientId || env.googleClientId;
+  if (!tokenData?.refresh_token || !clientId || !env.googleClientSecret) {
+    return tokenData?.access_token || "";
+  }
+
+  const refreshRes = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: clientId,
+      client_secret: env.googleClientSecret,
+      refresh_token: tokenData.refresh_token,
+      grant_type: "refresh_token",
+    }),
+  });
+  const refreshed = await refreshRes.json().catch(() => ({}));
+  if (!refreshRes.ok || !refreshed.access_token) {
+    throw new HttpError(
+      401,
+      refreshed.error_description ||
+        "Gmail OAuth token expired and refresh failed. Reconnect Gmail under Integrations."
+    );
+  }
+
+  const nextTokens = {
+    ...tokenData,
+    ...refreshed,
+    refresh_token: refreshed.refresh_token || tokenData.refresh_token,
+    expires_at: Date.now() + (Number(refreshed.expires_in) || 3600) * 1000,
+  };
+  await pool
+    .query(
+      `UPDATE integrations SET token_encrypted = $3, updated_at = NOW()
+       WHERE company_id = $1 AND provider_key = $2`,
+      [companyId, "int_gmail", encryptToken(nextTokens)]
+    )
+    .catch(() => {});
+
+  return nextTokens.access_token;
+}
+
 /**
  * Sends an explicitly approved email draft through the company's connected
  * Microsoft Outlook or Gmail OAuth integration and persists delivery state.
@@ -167,25 +216,48 @@ export async function deliverApprovedEmailDraft({
       );
     }
   } else {
+    let accessToken = tokenData.access_token;
+    const expiresAt = Number(tokenData.expires_at || 0);
+    if (expiresAt > 0 && Date.now() >= expiresAt - 60_000 && tokenData.refresh_token) {
+      accessToken = await refreshGmailAccessToken({ companyId, integ, tokenData });
+    }
+
     const rawMime = [
       `To: ${draft.recipients.join(", ")}`,
-      `Subject: ${draft.subject}`,
+      `Subject: ${encodeMimeHeaderUtf8(draft.subject)}`,
+      "MIME-Version: 1.0",
       "Content-Type: text/plain; charset=utf-8",
       "",
       draft.body,
     ].join("\r\n");
     const raw = Buffer.from(rawMime, "utf8").toString("base64url");
-    const gmailRes = await fetch(
+    let gmailRes = await fetch(
       "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
       {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${tokenData.access_token}`,
+          Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ raw }),
       }
     );
+
+    if (gmailRes.status === 401 && tokenData.refresh_token) {
+      accessToken = await refreshGmailAccessToken({ companyId, integ, tokenData });
+      gmailRes = await fetch(
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ raw }),
+        }
+      );
+    }
+
     if (!gmailRes.ok) {
       throw new HttpError(502, `Gmail API send failed (${gmailRes.status})`);
     }

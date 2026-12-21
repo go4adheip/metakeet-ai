@@ -3,6 +3,7 @@ import { z } from "zod";
 import { pool } from "../../db/pool.js";
 import { authenticate } from "../../middleware/auth.js";
 import { HttpError } from "../../middleware/errorHandler.js";
+import { writeAuditLog } from "../../services/audit.js";
 
 const router = Router();
 router.use(authenticate);
@@ -67,6 +68,17 @@ router.put("/:meetingId", async (req, res, next) => {
         fullText,
       ]
     );
+
+    await writeAuditLog({
+      companyId: req.companyId,
+      userId: req.user.id,
+      actorName: req.user.name,
+      actorRole: req.user.role,
+      action: "TRANSCRIPT_UPDATED",
+      target: req.params.meetingId,
+      detail: `Updated ${data.segments.length} transcript segment(s)`,
+      ipAddress: req.ip,
+    });
 
     res.json({ transcript: rows[0] });
   } catch (err) {

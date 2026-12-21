@@ -115,6 +115,9 @@ router.post("/login", async (req, res, next) => {
 
     const record = rows[0];
     if (!record) throw new HttpError(401, "Invalid email or password.");
+    if (record.status && record.status !== "Active") {
+      throw new HttpError(403, "This account is inactive or suspended. Contact your workspace administrator.");
+    }
 
     const match = await bcrypt.compare(password, record.passwordHash);
     if (!match) throw new HttpError(401, "Invalid email or password.");
@@ -155,6 +158,9 @@ router.get("/me", authenticate, async (req, res, next) => {
       [req.user.id, req.companyId]
     );
     if (!userRes.rows[0]) throw new HttpError(404, "User not found.");
+    if (userRes.rows[0].status && userRes.rows[0].status !== "Active") {
+      throw new HttpError(403, "This account is inactive or suspended.");
+    }
 
     const compRes = await pool.query(
       `SELECT id, name, domain, industry, microsoft_tenant_id AS "microsoftTenantId", retention_days AS "retentionDays", settings_json AS settings

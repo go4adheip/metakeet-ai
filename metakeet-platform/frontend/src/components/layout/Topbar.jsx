@@ -2,11 +2,19 @@ import { Database, Laptop, Menu, RefreshCw } from "lucide-react";
 import { usePlatform } from "../../context/platformStore";
 
 export function Topbar() {
-  const { activePage, company, health, checkHealth, setMobileMenuOpen } =
+  const { activePage, company, health, backendStatus, checkHealth, setMobileMenuOpen } =
     usePlatform();
 
   const pgConnected = Boolean(health?.postgresql?.connected);
+  const isChecking = backendStatus === "checking" || backendStatus === "waking";
   const isElectron = Boolean(window.metakeetDesktop?.isElectron);
+  const statusLabel = pgConnected
+    ? "PostgreSQL Connected"
+    : backendStatus === "waking"
+    ? "Waking Backend..."
+    : backendStatus === "checking"
+    ? "Connecting..."
+    : "PostgreSQL Disconnected";
 
   return (
     <header className="topbar">
@@ -37,16 +45,18 @@ export function Topbar() {
 
         <button
           type="button"
-          className={`db-status-pill ${pgConnected ? "connected" : "disconnected"}`}
-          onClick={checkHealth}
+          className={`db-status-pill ${pgConnected ? "connected" : isChecking ? "" : "disconnected"}`}
+          onClick={() => checkHealth({ allowRetry: true })}
           title={
             pgConnected
               ? "PostgreSQL Connected — click to re-check"
+              : isChecking
+              ? "Connecting to backend API..."
               : health?.postgresql?.error || "PostgreSQL not connected"
           }
         >
           <Database size={13} />
-          <span>{pgConnected ? "PostgreSQL Connected" : "PostgreSQL Disconnected"}</span>
+          <span>{statusLabel}</span>
           <RefreshCw size={11} />
         </button>
       </div>
