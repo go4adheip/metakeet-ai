@@ -355,7 +355,7 @@ export function DashboardPage() {
                     <tr
                       key={m.id}
                       className="clickable-row"
-                      onClick={() => navigateTo("AI Meeting Summaries")}
+                      onClick={() => navigateTo(`/meetings/${m.id}`)}
                     >
                       <td>
                         <strong>{m.title}</strong>

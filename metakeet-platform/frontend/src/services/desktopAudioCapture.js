@@ -15,14 +15,20 @@ export async function createMixedParticipantAudioStream({
     audio: true,
   });
 
-  const micStream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: false,
-      channelCount: 1,
-    },
-  });
+  let micStream;
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: false,
+        channelCount: 1,
+      },
+    });
+  } catch (err) {
+    displayStream.getTracks().forEach((t) => t.stop());
+    throw err;
+  }
 
   const displayAudioTracks = displayStream.getAudioTracks();
   const micAudioTracks = micStream.getAudioTracks();

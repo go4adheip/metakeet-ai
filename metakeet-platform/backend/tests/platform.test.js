@@ -973,4 +973,45 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
       (err) => err.status === 403
     );
   });
+
+  it("validates UUID parameters cleanly on meeting detail and action-item filter endpoints", async () => {
+    const token = signToken({
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      company_id: "11111111-1111-4111-8111-111111111111",
+      email: "tester@metakeet.ai",
+      name: "Test User",
+      role: "Company Admin",
+    });
+    const origQuery = pool.query.bind(pool);
+    pool.query = async (sql, params) => {
+      if (String(sql).includes("FROM users")) {
+        return {
+          rows: [
+            {
+              id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              company_id: "11111111-1111-4111-8111-111111111111",
+              email: "tester@metakeet.ai",
+              name: "Test User",
+              role: "Company Admin",
+              status: "Active",
+            },
+          ],
+        };
+      }
+      return origQuery(sql, params);
+    };
+    try {
+      const mRes = await fetch(`${baseUrl}/api/meetings/not-a-uuid`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(mRes.status, 400);
+
+      const aRes = await fetch(`${baseUrl}/api/action-items?meetingId=bad-id`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(aRes.status, 400);
+    } finally {
+      pool.query = origQuery;
+    }
+  });
 });

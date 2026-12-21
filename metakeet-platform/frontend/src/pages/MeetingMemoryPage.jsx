@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import { GitCompareArrows, History, Search } from "lucide-react";
+import { ArrowUpRight, GitCompareArrows, History, Search } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { platformApi } from "../services/api";
 import { EmptyState, StatusBadge } from "../components/ui/Common";
 
 export function MeetingMemoryPage() {
+  const navigate = useNavigate();
   const [meetings, setMeetings] = useState([]);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState([]);
@@ -193,11 +195,16 @@ export function MeetingMemoryPage() {
                   <th>Project</th>
                   <th>Date</th>
                   <th>Duration</th>
+                  <th></th>
                 </tr>
               </thead>
               <tbody>
                 {results.map((r) => (
-                  <tr key={r.id}>
+                  <tr
+                    key={r.id}
+                    className="clickable-row"
+                    onClick={() => navigate(`/meetings/${r.id}`)}
+                  >
                     <td>
                       <strong>{r.title}</strong>
                     </td>
@@ -205,6 +212,11 @@ export function MeetingMemoryPage() {
                     <td>{new Date(r.date).toLocaleDateString()}</td>
                     <td>
                       <StatusBadge label={`${r.durationMinutes} min`} variant="blue" />
+                    </td>
+                    <td className="table-action-cell">
+                      <span className="text-button">
+                        Open <ArrowUpRight size={13} />
+                      </span>
                     </td>
                   </tr>
                 ))}

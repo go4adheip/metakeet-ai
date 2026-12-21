@@ -1343,6 +1343,223 @@ textarea:focus-visible {
   grid-template-columns: 0.7fr 1.8fr auto;
 }
 
+.invite-bar.invite-bar-5 {
+  grid-template-columns: 1.5fr 1fr 0.85fr 0.65fr auto;
+}
+
+.invite-bar.invite-bar-6 {
+  grid-template-columns: 1.4fr 0.9fr 0.85fr 1fr 0.65fr auto;
+}
+
+/* UNIFIED MEETING DETAIL TABS & META */
+.meeting-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.detail-tabs-bar {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 16px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.detail-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.detail-tab:hover {
+  color: var(--blue-600);
+}
+
+.detail-tab.active {
+  color: var(--blue-600);
+  border-bottom-color: var(--blue-600);
+}
+
+/* ACTION ITEM FILTERS & DUE DATES */
+.filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.filter-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.filter-pill:hover {
+  border-color: #bfdbfe;
+  color: var(--blue-600);
+}
+
+.filter-pill.active {
+  background: var(--blue-600);
+  border-color: var(--blue-600);
+  color: #ffffff;
+}
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.filter-bar .select-input {
+  width: auto;
+  min-width: 140px;
+}
+
+.date-inline-input {
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.date-inline-input.is-overdue {
+  border-color: #fca5a5;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.kanban-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.kanban-due {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-app);
+  padding: 2px 7px;
+  border-radius: 999px;
+  margin-bottom: 8px;
+}
+
+.kanban-due.is-overdue {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.kanban-meeting-link {
+  display: inline-block;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--blue-600);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  text-decoration: none;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kanban-meeting-link:hover {
+  text-decoration: underline;
+}
+
+/* LIVE AUDIO LEVEL METER */
+.audio-meter-panel {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: #fcfdff;
+}
+
+.audio-meter-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.audio-source-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.audio-meter-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--navy-900);
+}
+
+.audio-meter-pct {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.audio-meter-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.audio-meter-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: #10b981;
+  transition: width 60ms linear, background-color 120ms ease;
+}
+
+.audio-meter-warning {
+  margin-top: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #b45309;
+}
+
 .invite-bar input,
 .invite-bar select {
   padding: 8px 10px;
@@ -1534,6 +1751,8 @@ textarea:focus-visible {
   .split-workspace,
   .invite-bar,
   .invite-bar.invite-bar-3,
+  .invite-bar.invite-bar-5,
+  .invite-bar.invite-bar-6,
   .summary-sections-grid {
     grid-template-columns: 1fr;
   }
@@ -1663,7 +1882,10 @@ textarea:focus-visible {
   .vtt-toolbar .text-input,
   .vtt-toolbar .select-input,
   .vtt-toolbar > button,
-  .vtt-toolbar > label {
+  .vtt-toolbar > label,
+  .filter-bar .select-input,
+  .filter-bar .search-box,
+  .filter-bar > button {
     width: 100%;
     min-width: 0;
   }

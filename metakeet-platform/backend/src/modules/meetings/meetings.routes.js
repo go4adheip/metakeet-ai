@@ -206,8 +206,13 @@ router.get("/", async (req, res, next) => {
   }
 });
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 router.get("/:id", async (req, res, next) => {
   try {
+    if (!UUID_RE.test(req.params.id)) {
+      throw new HttpError(400, "Invalid meeting ID.");
+    }
     const { rows } = await pool.query(
       `SELECT m.id, m.title, m.project, m.meeting_date AS date,
               m.duration_minutes AS "durationMinutes", m.status,
@@ -226,7 +231,51 @@ router.get("/:id", async (req, res, next) => {
       [req.params.id, req.companyId]
     );
     if (!rows[0]) throw new HttpError(404, "Meeting not found.");
-    res.json({ meeting: rows[0] });
+
+    const [actionsRes, draftsRes, recordingsRes] = await Promise.all([
+      pool.query(
+        `SELECT id, meeting_id AS "meetingId", assignee_name AS "assigneeName",
+                department_name AS "departmentName", title, description,
+                deadline_at AS "deadlineAt", priority, status, created_at AS "createdAt",
+                (deadline_at IS NOT NULL AND deadline_at < NOW() AND status NOT IN ('Completed', 'Cancelled')) AS "isOverdue"
+         FROM action_items
+         WHERE meeting_id = $1 AND company_id = $2
+         ORDER BY deadline_at ASC NULLS LAST, created_at DESC`,
+        [req.params.id, req.companyId]
+      ),
+      pool.query(
+        `SELECT id, meeting_id AS "meetingId", subject, body,
+                recipients_json AS recipients, status,
+                automation_status AS "automationStatus", provider,
+                sent_at AS "sentAt", updated_at AS "updatedAt"
+         FROM email_drafts
+         WHERE meeting_id = $1 AND company_id = $2
+         ORDER BY updated_at DESC`,
+        [req.params.id, req.companyId]
+      ),
+      pool.query(
+        `SELECT id, meeting_id AS "meetingId", recording_type AS "recordingType",
+                file_name AS "fileName", mime_type AS "mimeType",
+                size_bytes AS "sizeBytes", duration_seconds AS "durationSeconds",
+                processing_status AS "processingStatus",
+                consent_confirmed AS "consentConfirmed",
+                retention_expires_at AS "retentionExpiresAt",
+                created_at AS "createdAt"
+         FROM recordings
+         WHERE meeting_id = $1 AND company_id = $2
+         ORDER BY created_at DESC`,
+        [req.params.id, req.companyId]
+      ),
+    ]);
+
+    res.json({
+      meeting: {
+        ...rows[0],
+        actionItems: actionsRes.rows,
+        emailDrafts: draftsRes.rows,
+        recordings: recordingsRes.rows,
+      },
+    });
   } catch (err) {
     next(err);
   }

@@ -270,8 +270,15 @@ class PlatformApi {
   }
 
   // Action Items & Commitment Tracker
-  listActionItems() {
-    return this.request("/action-items");
+  listActionItems(filters = {}) {
+    const qs = new URLSearchParams();
+    Object.entries(filters || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && String(v).trim() !== "") {
+        qs.set(k, String(v).trim());
+      }
+    });
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request(`/action-items${suffix}`);
   }
   createActionItem(payload) {
     return this.request("/action-items", { method: "POST", body: payload });

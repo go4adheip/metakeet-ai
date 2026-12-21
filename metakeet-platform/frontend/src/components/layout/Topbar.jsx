@@ -1,9 +1,13 @@
 import { Database, Laptop, Menu, RefreshCw } from "lucide-react";
+import { useLocation } from "react-router-dom";
 import { usePlatform } from "../../context/platformStore";
+import { resolveBreadcrumbLabel } from "../../routes";
 
 export function Topbar() {
-  const { activePage, company, health, backendStatus, checkHealth, setMobileMenuOpen } =
+  const { pathname } = useLocation();
+  const { company, health, backendStatus, checkHealth, setMobileMenuOpen } =
     usePlatform();
+  const breadcrumbLabel = resolveBreadcrumbLabel(pathname);
 
   const pgConnected = Boolean(health?.postgresql?.connected);
   const isChecking = backendStatus === "checking" || backendStatus === "waking";
@@ -38,7 +42,7 @@ export function Topbar() {
         <div className="breadcrumb">
           <span className="breadcrumb-prefix">{company?.name || "Workspace"}</span>
           <span className="breadcrumb-sep">/</span>
-          <strong>{activePage}</strong>
+          <strong>{breadcrumbLabel}</strong>
         </div>
       </div>
 

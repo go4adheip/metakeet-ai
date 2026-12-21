@@ -62,6 +62,14 @@ export function LiveMeetingsPage() {
   const liveSilentGainRef = useRef(null);
   const liveFlushRef = useRef(null);
   const liveActiveRef = useRef(false);
+  const meterBarRef = useRef(null);
+  const meterTextRef = useRef(null);
+  const meterLevelRef = useRef(0);
+  const meterLastPaintRef = useRef(0);
+  const silenceSinceRef = useRef(0);
+  const silenceWarningRef = useRef(false);
+  const [activeTracks, setActiveTracks] = useState({ mic: false, system: false, video: false });
+  const [silenceWarning, setSilenceWarning] = useState(false);
   const chunksRef = useRef([]);
   const timerRef = useRef(null);
   const autoCallActiveRef = useRef(false);
@@ -144,8 +152,23 @@ export function LiveMeetingsPage() {
     return [h, m, s].map((v) => String(v).padStart(2, "0")).join(":");
   };
 
+  const resetAudioMeter = () => {
+    meterLevelRef.current = 0;
+    silenceSinceRef.current = 0;
+    silenceWarningRef.current = false;
+    setSilenceWarning(false);
+    if (meterBarRef.current) {
+      meterBarRef.current.style.width = "0%";
+      meterBarRef.current.style.backgroundColor = "#94a3b8";
+    }
+    if (meterTextRef.current) {
+      meterTextRef.current.textContent = "0%";
+    }
+  };
+
   const stopLiveTranscriptionLoop = () => {
     liveActiveRef.current = false;
+    resetAudioMeter();
     if (liveFlushRef.current) {
       try {
         liveFlushRef.current(true);
@@ -266,6 +289,39 @@ export function LiveMeetingsPage() {
       }
       const rms = Math.sqrt(sumSq / input.length);
       const now = Date.now();
+      // Ref-driven audio level meter (no React re-renders per audio frame)
+      const normLevel = Math.min(1, rms * 5.2);
+      meterLevelRef.current =
+        normLevel > meterLevelRef.current
+          ? normLevel
+          : meterLevelRef.current * 0.84 + normLevel * 0.16;
+
+      if (rms >= 0.004) {
+        silenceSinceRef.current = now;
+        if (silenceWarningRef.current) {
+          silenceWarningRef.current = false;
+          setSilenceWarning(false);
+        }
+      } else if (silenceSinceRef.current === 0) {
+        silenceSinceRef.current = now;
+      } else if (now - silenceSinceRef.current >= 5000 && !silenceWarningRef.current) {
+        silenceWarningRef.current = true;
+        setSilenceWarning(true);
+      }
+
+      if (now - meterLastPaintRef.current >= 65) {
+        meterLastPaintRef.current = now;
+        const pct = Math.round(meterLevelRef.current * 100);
+        if (meterBarRef.current) {
+          meterBarRef.current.style.width = `${pct}%`;
+          meterBarRef.current.style.backgroundColor =
+            pct >= 85 ? "#dc2626" : pct >= 60 ? "#d97706" : pct >= 4 ? "#10b981" : "#94a3b8";
+        }
+        if (meterTextRef.current) {
+          meterTextRef.current.textContent = `${pct}%`;
+        }
+      }
+
       if (rms >= 0.008) {
         lastVoiceAt = now;
       }
@@ -323,6 +379,11 @@ export function LiveMeetingsPage() {
         });
         stream = mixed.stream;
         stopCleanup = mixed.stopAll;
+        setActiveTracks({
+          mic: Boolean(mixed.hasMicrophoneAudio),
+          system: Boolean(mixed.hasSystemAudio),
+          video: stream.getVideoTracks().length > 0,
+        });
         if (!mixed.hasSystemAudio) {
           setFeedback(
             "Capturing microphone audio (no system audio track detected from Teams/display)."
@@ -338,6 +399,11 @@ export function LiveMeetingsPage() {
             autoGainControl: false,
             channelCount: 1,
           },
+        });
+        setActiveTracks({
+          mic: stream.getAudioTracks().length > 0,
+          system: false,
+          video: false,
         });
       }
 
@@ -456,6 +522,7 @@ export function LiveMeetingsPage() {
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
       recorderRef.current.stop();
     }
+    setActiveTracks({ mic: false, system: false, video: false });
     setStatus("Idle");
   };
 
@@ -956,6 +1023,28 @@ export function LiveMeetingsPage() {
             <span>{formatTimer(seconds)}</span>
           </div>
         </div>
+
+        {(status === "Recording" || status === "Paused") && (
+          <div className="audio-meter-panel mt-16">
+            <div className="audio-meter-header">
+              <div className="audio-source-chips">
+                <span className="audio-meter-label">Input Level</span>
+                {activeTracks.mic && <StatusBadge label="Mic Active" variant="success" />}
+                {activeTracks.system && <StatusBadge label="System Audio" variant="blue" />}
+                {activeTracks.video && <StatusBadge label="Screen Video" variant="neutral" />}
+              </div>
+              <strong ref={meterTextRef} className="audio-meter-pct">0%</strong>
+            </div>
+            <div className="audio-meter-track" aria-label="Live audio input level">
+              <div ref={meterBarRef} className="audio-meter-fill" />
+            </div>
+            {status === "Recording" && silenceWarning && (
+              <p className="audio-meter-warning">
+                No audio signal detected — verify your microphone or Teams system audio source.
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="meeting-controls mt-16">
           {status === "Idle" && (

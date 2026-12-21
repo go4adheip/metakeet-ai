@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { PlatformContext } from "./platformStore";
 import { getApiBaseUrl, platformApi } from "../services/api";
+import { PAGE_TO_PATH, resolvePageFromPath } from "../routes";
 
 export function PlatformProvider({ children }) {
-  const [activePage, setActivePage] = useState(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get("oauthConnected") || params.get("oauthError")) {
-        return "Integrations";
-      }
+  const location = useLocation();
+  const navigate = useNavigate();
+  const activePage = resolvePageFromPath(location.pathname);
+
+  // Redirect OAuth callbacks cleanly to /integrations while preserving query params for IntegrationsPage
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if ((params.get("oauthConnected") || params.get("oauthError")) && location.pathname !== "/integrations") {
+      navigate(`/integrations${location.search}`, { replace: true });
     }
-    return "Dashboard";
-  });
+  }, [location.pathname, location.search, navigate]);
   const initialSession = (() => platformApi.getCachedSession())();
   const [user, setUser] = useState(() => initialSession?.user || null);
   const [company, setCompany] = useState(() => initialSession?.company || null);
@@ -151,18 +155,18 @@ export function PlatformProvider({ children }) {
   useEffect(() => {
     if (!window.metakeetDesktop?.onGlobalDictationTrigger) return undefined;
     return window.metakeetDesktop.onGlobalDictationTrigger(() => {
-      setActivePage("Universal Voice-to-Text");
+      navigate(PAGE_TO_PATH["Universal Voice-to-Text"]);
     });
-  }, []);
+  }, [navigate]);
 
   // Listen to n8n / Desktop Companion upcoming meeting triggers
   useEffect(() => {
     if (!window.metakeetDesktop?.onIncomingMeetingTrigger) return undefined;
     return window.metakeetDesktop.onIncomingMeetingTrigger((trigger) => {
       setPendingMeetingTrigger(trigger);
-      setActivePage("Live Meeting Intelligence");
+      navigate(PAGE_TO_PATH["Live Meeting Intelligence"]);
     });
-  }, []);
+  }, [navigate]);
 
   // Continuous background Teams call join/leave monitoring in Electron Desktop Companion
   useEffect(() => {
@@ -183,11 +187,11 @@ export function PlatformProvider({ children }) {
           matchedTitle: snap.matchedTitle || "Microsoft Teams Meeting",
           detectionReason: snap.detectionReason || "",
         });
-        setActivePage("Live Meeting Intelligence");
+        navigate(PAGE_TO_PATH["Live Meeting Intelligence"]);
       }
       prevInCallRef.current = nowInCall;
     });
-  }, [user, autoRecordTeamsCalls]);
+  }, [user, autoRecordTeamsCalls, navigate]);
 
   const signIn = async (credentials) => {
     const res = await platformApi.login(credentials);
@@ -213,13 +217,20 @@ export function PlatformProvider({ children }) {
     platformApi.setToken(null);
     setUser(null);
     setCompany(null);
-    setActivePage("Dashboard");
+    navigate("/");
   };
 
-  const navigateTo = (page) => {
-    setActivePage(page);
-    setMobileMenuOpen(false);
-  };
+  const navigateTo = useCallback(
+    (target) => {
+      if (typeof target === "string" && target.startsWith("/")) {
+        navigate(target);
+      } else {
+        navigate(PAGE_TO_PATH[target] || "/");
+      }
+      setMobileMenuOpen(false);
+    },
+    [navigate]
+  );
 
   return (
     <PlatformContext.Provider

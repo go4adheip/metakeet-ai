@@ -1,3 +1,4 @@
+import { Navigate, Route, Routes } from "react-router-dom";
 import { PlatformProvider } from "./context/PlatformContext";
 import { usePlatform } from "./context/platformStore";
 import { Sidebar } from "./components/layout/Sidebar";
@@ -10,6 +11,7 @@ import { TranscriptionPage } from "./pages/TranscriptionPage";
 import { MediaIntelligencePage } from "./pages/MediaIntelligencePage";
 import { SummariesPage } from "./pages/SummariesPage";
 import { MeetingMemoryPage } from "./pages/MeetingMemoryPage";
+import { MeetingDetailPage } from "./pages/MeetingDetailPage";
 import { ActionItemsPage } from "./pages/ActionItemsPage";
 import { CommitmentTrackerPage } from "./pages/CommitmentTrackerPage";
 import { AIWriterPage } from "./pages/AIWriterPage";
@@ -21,7 +23,6 @@ import "./App.css";
 
 function WorkspaceShell() {
   const {
-    activePage,
     user,
     authLoading,
     sessionValidating,
@@ -34,41 +35,6 @@ function WorkspaceShell() {
   if (!user && !authLoading) {
     return <AuthPage />;
   }
-
-  const renderPage = () => {
-    switch (activePage) {
-      case "Dashboard":
-        return <DashboardPage />;
-      case "Universal Voice-to-Text":
-        return <VoiceToTextPage />;
-      case "Live Meeting Intelligence":
-        return <LiveMeetingsPage />;
-      case "AI Transcription":
-        return <TranscriptionPage />;
-      case "Audio & Video Intelligence":
-        return <MediaIntelligencePage />;
-      case "AI Meeting Summaries":
-        return <SummariesPage />;
-      case "Meeting Memory":
-        return <MeetingMemoryPage />;
-      case "Action Items":
-        return <ActionItemsPage />;
-      case "Commitment Tracker":
-        return <CommitmentTrackerPage />;
-      case "AI Writer":
-        return <AIWriterPage />;
-      case "Email Center":
-        return <EmailCenterPage />;
-      case "Company Management":
-        return <CompanyPage />;
-      case "Integrations":
-        return <IntegrationsPage />;
-      case "Settings":
-        return <SettingsPage />;
-      default:
-        return <DashboardPage />;
-    }
-  };
 
   return (
     <div className="app-container">
@@ -104,7 +70,24 @@ function WorkspaceShell() {
                     : "Syncing live workspace session..."}
                 </div>
               )}
-              {renderPage()}
+              <Routes>
+                <Route path="/" element={<DashboardPage />} />
+                <Route path="/voice-to-text" element={<VoiceToTextPage />} />
+                <Route path="/live-meetings" element={<LiveMeetingsPage />} />
+                <Route path="/transcription" element={<TranscriptionPage />} />
+                <Route path="/media-intelligence" element={<MediaIntelligencePage />} />
+                <Route path="/summaries" element={<SummariesPage />} />
+                <Route path="/meeting-memory" element={<MeetingMemoryPage />} />
+                <Route path="/meetings/:id" element={<MeetingDetailPage />} />
+                <Route path="/action-items" element={<ActionItemsPage />} />
+                <Route path="/commitments" element={<CommitmentTrackerPage />} />
+                <Route path="/ai-writer" element={<AIWriterPage />} />
+                <Route path="/email-center" element={<EmailCenterPage />} />
+                <Route path="/company" element={<CompanyPage />} />
+                <Route path="/integrations" element={<IntegrationsPage />} />
+                <Route path="/settings" element={<SettingsPage />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
             </>
           )}
         </div>
