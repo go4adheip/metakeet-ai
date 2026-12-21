@@ -76,7 +76,7 @@ export function getFrontendRedirectOrigin(frontendOrigin = env.frontendOrigin) {
   return first || "http://localhost:5174";
 }
 
-function buildAuthorizeCheck(
+export function buildAuthorizeCheck(
   providerKey,
   config = {},
   companyId = "",
@@ -157,12 +157,10 @@ function buildAuthorizeCheck(
 
   const scopes =
     providerKey === "int_gmail"
-      ? "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.compose"
+      ? "openid email profile https://www.googleapis.com/auth/gmail.send"
       : "https://www.googleapis.com/auth/calendar.readonly";
 
-  const state = Buffer.from(JSON.stringify({ providerKey, companyId })).toString(
-    "base64url"
-  );
+  const state = signOAuthState({ providerKey, companyId });
 
   const authorizeUrl =
     missing.length === 0
@@ -570,29 +568,64 @@ router.get("/google/callback", async (req, res) => {
       throw new HttpError(400, tokens.error_description || "Google token exchange failed.");
     }
 
+    let profile = {};
+    if (parsed.providerKey === "int_gmail") {
+      try {
+        const userInfoRes = await fetch(
+          "https://www.googleapis.com/oauth2/v3/userinfo",
+          { headers: { Authorization: `Bearer ${tokens.access_token}` } }
+        );
+        if (userInfoRes.ok) {
+          profile = await userInfoRes.json();
+        }
+      } catch {
+        // Non-blocking: token exchange still succeeds even if userinfo lookup is unavailable
+      }
+    }
+
+    const connectedEmail = String(profile.email || "").trim().toLowerCase();
+    const connectedName = String(profile.name || "").trim();
+
     const storedTokens = {
       ...tokens,
       expires_at: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
+      ...(connectedEmail ? { connected_email: connectedEmail } : {}),
+      ...(connectedName ? { connected_name: connectedName } : {}),
     };
 
+    const nextConfig =
+      connectedEmail && parsed.providerKey === "int_gmail"
+        ? { ...cfg, connectedAccountEmail: connectedEmail }
+        : cfg;
+
     await pool.query(
-      `UPDATE integrations SET status = 'Connected', token_encrypted = $3, updated_at = NOW()
+      `UPDATE integrations
+       SET status = 'Connected', token_encrypted = $3, config_json = $4, updated_at = NOW()
        WHERE company_id = $1 AND provider_key = $2`,
-      [parsed.companyId, parsed.providerKey, encryptToken(storedTokens)]
+      [
+        parsed.companyId,
+        parsed.providerKey,
+        encryptToken(storedTokens),
+        JSON.stringify(nextConfig),
+      ]
     );
 
     await writeAuditLog({
       companyId: parsed.companyId,
-      actorName: "Google OAuth",
+      actorName: connectedEmail || "Google OAuth",
       actorRole: "OAuth",
       action: "GOOGLE_OAUTH_CONNECTED",
       target: parsed.providerKey,
-      detail: "Connected Google OAuth integration via signed state",
+      detail: connectedEmail
+        ? `Connected Google OAuth account ${connectedEmail} via signed state`
+        : "Connected Google OAuth integration via signed state",
       ipAddress: req.ip,
     });
 
     res.redirect(
-      `${targetOrigin}/?oauthConnected=${encodeURIComponent(parsed.providerKey)}`
+      `${targetOrigin}/?oauthConnected=${encodeURIComponent(parsed.providerKey)}${
+        connectedEmail ? `&email=${encodeURIComponent(connectedEmail)}` : ""
+      }`
     );
   } catch (err) {
     return res.redirect(

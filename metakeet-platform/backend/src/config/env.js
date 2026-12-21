@@ -21,6 +21,16 @@ export function normalizeLlmBaseUrl(val = "") {
   return stripTrailingSlash(val).replace(/\/chat\/completions$/i, "");
 }
 
+export function resolveGoogleRedirectUri(procEnv = process.env) {
+  if (procEnv.GOOGLE_REDIRECT_URI) return procEnv.GOOGLE_REDIRECT_URI;
+  if (procEnv.RENDER_EXTERNAL_URL) {
+    return `${stripTrailingSlash(
+      procEnv.RENDER_EXTERNAL_URL
+    )}/api/integrations/google/callback`;
+  }
+  return "http://127.0.0.1:5060/api/integrations/google/callback";
+}
+
 export const env = {
   host:
     process.env.HOST ||
@@ -72,9 +82,7 @@ export const env = {
       : "http://127.0.0.1:5060/api/integrations/microsoft/callback"),
   googleClientId: process.env.GOOGLE_CLIENT_ID || "",
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
-  googleRedirectUri:
-    process.env.GOOGLE_REDIRECT_URI ||
-    "http://127.0.0.1:5060/api/integrations/google/callback",
+  googleRedirectUri: resolveGoogleRedirectUri(process.env),
   automationApiKey: process.env.AUTOMATION_API_KEY || "",
   automationCompanyId: String(process.env.AUTOMATION_COMPANY_ID || "").trim(),
   n8nWebhookSecret: process.env.N8N_WEBHOOK_SECRET || "",

@@ -259,7 +259,15 @@ export async function deliverApprovedEmailDraft({
     }
 
     if (!gmailRes.ok) {
-      throw new HttpError(502, `Gmail API send failed (${gmailRes.status})`);
+      const errBody = await gmailRes.json().catch(() => ({}));
+      const errMsg =
+        errBody?.error?.message ||
+        errBody?.error_description ||
+        `HTTP ${gmailRes.status}`;
+      throw new HttpError(
+        gmailRes.status === 403 ? 403 : 502,
+        `Gmail API send failed (${gmailRes.status}): ${errMsg}`
+      );
     }
   }
 

@@ -462,14 +462,16 @@ export function IntegrationsPage() {
                   onChange={(e) => setForm({ ...form, clientId: e.target.value })}
                 />
               </label>
-              <label>
-                <span>Microsoft Entra Tenant ID (M365 only)</span>
-                <input
-                  type="text"
-                  value={form.tenantId}
-                  onChange={(e) => setForm({ ...form, tenantId: e.target.value })}
-                />
-              </label>
+              {configuring.id !== "int_gmail" && (
+                <label>
+                  <span>Microsoft Entra Tenant ID (M365 only)</span>
+                  <input
+                    type="text"
+                    value={form.tenantId}
+                    onChange={(e) => setForm({ ...form, tenantId: e.target.value })}
+                  />
+                </label>
+              )}
               <label>
                 <span>Redirect URI</span>
                 <input

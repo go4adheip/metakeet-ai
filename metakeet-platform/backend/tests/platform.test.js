@@ -9,6 +9,7 @@ import {
   env,
   normalizeLlmBaseUrl,
   normalizeSttBaseUrl,
+  resolveGoogleRedirectUri,
   validateRuntimeConfig,
 } from "../src/config/env.js";
 import { createRateLimiter } from "../src/middleware/rateLimit.js";
@@ -31,6 +32,7 @@ import {
   resolveMeetingSenderIdentity,
 } from "../src/services/meetingProcessing.service.js";
 import {
+  buildAuthorizeCheck,
   getAiServicesStatus,
   getFrontendRedirectOrigin,
   resolveIntegrationStatus,
@@ -1013,5 +1015,44 @@ describe("METAKEET Platform Backend (Strict PostgreSQL Architecture)", () => {
     } finally {
       pool.query = origQuery;
     }
+  });
+
+  it("signs Gmail OAuth state, minimises scopes, and resolves RENDER_EXTERNAL_URL fallback", () => {
+    const check = buildAuthorizeCheck(
+      "int_gmail",
+      {},
+      "11111111-1111-4111-8111-111111111111",
+      {},
+      {
+        googleClientId: "google-test-client.apps.googleusercontent.com",
+        googleClientSecret: "google-test-secret",
+        googleRedirectUri: "https://metakeet-platform-api-un0g.onrender.com/api/integrations/google/callback",
+      }
+    );
+    assert.equal(check.configured, true);
+    const parsedUrl = new URL(check.authorizeUrl);
+    const state = parsedUrl.searchParams.get("state");
+    const verified = verifyOAuthState(state);
+    assert.equal(verified.providerKey, "int_gmail");
+    assert.equal(verified.companyId, "11111111-1111-4111-8111-111111111111");
+
+    const scopes = (parsedUrl.searchParams.get("scope") || "").split(/\s+/);
+    assert.ok(scopes.includes("https://www.googleapis.com/auth/gmail.send"));
+    assert.ok(scopes.includes("openid"));
+    assert.ok(scopes.includes("email"));
+    assert.ok(scopes.includes("profile"));
+    assert.equal(scopes.includes("https://www.googleapis.com/auth/gmail.compose"), false);
+
+    assert.equal(
+      resolveGoogleRedirectUri({ RENDER_EXTERNAL_URL: "https://api.example.com/" }),
+      "https://api.example.com/api/integrations/google/callback"
+    );
+    assert.equal(
+      resolveGoogleRedirectUri({
+        GOOGLE_REDIRECT_URI: "https://custom.example.com/cb",
+        RENDER_EXTERNAL_URL: "https://api.example.com/",
+      }),
+      "https://custom.example.com/cb"
+    );
   });
 });
