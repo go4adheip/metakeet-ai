@@ -444,10 +444,16 @@ function startBackendTriggerPoller() {
   backendPollTimer = setInterval(pollBackendPendingTriggers, 15000);
 }
 
+function resolveAppIconPath() {
+  const brandIcon = path.join(__dirname, "../public/icon-256.png");
+  if (fs.existsSync(brandIcon)) return brandIcon;
+  return path.join(__dirname, "../../teams-app/color.png");
+}
+
 function createSystemTray() {
   if (tray) return;
   try {
-    const iconPath = path.join(__dirname, "../../teams-app/color.png");
+    const iconPath = resolveAppIconPath();
     const icon = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
     tray = new Tray(icon);
     tray.setToolTip("METAKEET AI — Desktop Companion (Background Active)");
@@ -587,12 +593,15 @@ function startCompanionHttpServer() {
 }
 
 function createWindow() {
+  const iconPath = resolveAppIconPath();
+  const windowIcon = fs.existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : undefined;
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
     minWidth: 1080,
     minHeight: 720,
     title: "METAKEET AI — Enterprise Platform",
+    ...(windowIcon && !windowIcon.isEmpty() ? { icon: windowIcon } : {}),
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
