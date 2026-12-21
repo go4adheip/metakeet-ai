@@ -113,7 +113,7 @@ export function LiveMeetingsPage() {
       const statusRes = await platformApi.getTeamsStatus();
       setTeamsStatus(statusRes);
       setFeedback(
-        `Teams sync complete: ${res.fetchedCount} fetched, ${res.importedCount} created, ${res.updatedCount} updated, ${res.transcriptsImported} transcript(s) imported to PostgreSQL.`
+        `Teams sync complete: ${res.fetchedCount} fetched, ${res.importedCount} created, ${res.updatedCount} updated, ${res.transcriptsImported} transcript(s) imported.`
       );
     } catch (err) {
       setError(err.message);
@@ -128,7 +128,7 @@ export function LiveMeetingsPage() {
     try {
       const res = await platformApi.importTeamsMeeting(m);
       setFeedback(
-        `Imported "${m.title}" into PostgreSQL meetings${
+        `Imported "${m.title}"${
           res.transcriptImported ? " with Teams WebVTT transcript" : ""
         }.`
       );
@@ -517,11 +517,11 @@ export function LiveMeetingsPage() {
       if (proc?.emailDraftCreated) summaryParts.push("Follow-up Email Draft");
 
       if (proc?.warnings?.length > 0 && summaryParts.length === 0) {
-        setFeedback("Recording saved to PostgreSQL, but no AI output was generated.");
+        setFeedback("Recording saved, but no AI output was generated.");
         setError(proc.warnings.join(" "));
       } else {
         setFeedback(
-          `Saved to PostgreSQL${
+          `Meeting saved${
             summaryParts.length ? ` — Generated: ${summaryParts.join(", ")}.` : "."
           }`
         );
@@ -670,11 +670,11 @@ export function LiveMeetingsPage() {
     <div className="live-page">
       <div className="page-heading">
         <div>
-          <p className="eyebrow">REAL CAPTURE & TEAMS BOUNDARY</p>
+          <p className="eyebrow">MEETING CAPTURE &amp; SYNC</p>
           <h1>Live Meeting Intelligence</h1>
           <p>
-            Capture local microphone or permitted screen share, and persist real
-            recordings and meeting metadata to PostgreSQL.
+            Record local audio or permitted screen share and automatically prepare
+            transcripts, summaries, and action items.
           </p>
         </div>
 
@@ -862,7 +862,7 @@ export function LiveMeetingsPage() {
                           className="secondary-button"
                           onClick={() => importMeeting(m)}
                         >
-                          Import to PostgreSQL
+                          Import Meeting
                         </button>
                       </div>
                     </td>

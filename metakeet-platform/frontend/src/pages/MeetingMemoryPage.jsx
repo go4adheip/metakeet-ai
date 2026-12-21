@@ -54,8 +54,8 @@ export function MeetingMemoryPage() {
           <p className="eyebrow">CONTINUITY & CROSS-MEETING SEARCH</p>
           <h1>Meeting Memory</h1>
           <p>
-            Search across stored PostgreSQL transcripts and summaries, and
-            compare continuity between meetings.
+            Search across past meeting transcripts and summaries, and compare
+            progress across sessions.
           </p>
         </div>
       </div>
@@ -66,7 +66,7 @@ export function MeetingMemoryPage() {
         <div className="card-heading">
           <div>
             <h3>Continuity from Previous Meetings</h3>
-            <p>Select two meetings from PostgreSQL to compare tasks and decisions</p>
+            <p>Select two meetings to compare agreed tasks, progress, and decisions</p>
           </div>
           <GitCompareArrows size={18} />
         </div>
@@ -168,7 +168,7 @@ export function MeetingMemoryPage() {
             <Search size={14} />
             <input
               type="text"
-              placeholder="Search PostgreSQL meeting titles, transcripts, summaries..."
+              placeholder="Search meeting titles, transcripts, and summaries..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -182,7 +182,7 @@ export function MeetingMemoryPage() {
           <EmptyState
             icon={History}
             title="No matching meetings"
-            description="No PostgreSQL meeting records match your query."
+            description="No meeting records match your search query."
           />
         ) : (
           <div className="table-responsive">

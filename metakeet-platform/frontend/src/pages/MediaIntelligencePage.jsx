@@ -82,8 +82,8 @@ export function MediaIntelligencePage() {
           <p className="eyebrow">MANAGED STORAGE & SCREEN OCR</p>
           <h1>Audio & Video Intelligence</h1>
           <p>
-            Store permitted recordings outside PostgreSQL (metadata in PostgreSQL)
-            and analyze shared screen frames when OCR_API_URL is configured.
+            Manage permitted meeting recordings and extract text from shared
+            slides or screenshots with OCR.
           </p>
         </div>
 
@@ -122,7 +122,7 @@ export function MediaIntelligencePage() {
         <div className="card-heading">
           <div>
             <h3>Stored Recordings ({recordings.length})</h3>
-            <p>Metadata stored in PostgreSQL; binaries stored on managed disk</p>
+            <p>Stored recordings with automatic retention scheduling</p>
           </div>
         </div>
 

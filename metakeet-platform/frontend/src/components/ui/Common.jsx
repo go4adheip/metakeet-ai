@@ -1,15 +1,19 @@
-export function StatCard({ title, value, description, icon: Icon, tone = "blue" }) {
+export function StatCard({ title, value, description, icon: Icon, tone = "blue", onClick, loading = false }) {
+  const Tag = onClick ? "button" : "div";
   return (
-    <div className="stat-card">
+    <Tag
+      {...(onClick ? { type: "button", onClick } : {})}
+      className={`stat-card ${onClick ? "stat-card-interactive" : ""}`}
+    >
       <div className="stat-top">
         <span>{title}</span>
         <div className={`stat-icon stat-icon-${tone}`}>
           <Icon size={18} />
         </div>
       </div>
-      <h2>{value}</h2>
+      <h2>{loading ? <span className="stat-skeleton" aria-label="Loading" /> : value}</h2>
       <p>{description}</p>
-    </div>
+    </Tag>
   );
 }
 

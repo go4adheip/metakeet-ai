@@ -63,16 +63,16 @@ export function AuthPage() {
           <Database size={15} />
           <span>
             {pgConnected
-              ? "PostgreSQL Connected — Ready for company authentication."
+              ? "Workspace service connected — ready to sign in."
               : backendStatus === "waking"
-              ? "Backend server is waking up (Render cold start). You can enter your credentials now."
+              ? "Workspace server is waking up. You can enter your credentials now."
               : backendStatus === "checking"
-              ? "Connecting to backend & PostgreSQL..."
-              : `PostgreSQL Not Connected (${
-                  health?.postgresql?.error || "Backend API unreachable"
-                }). Start PostgreSQL & run migrations first.`}
+              ? "Connecting to workspace service..."
+              : `Workspace service unavailable (${
+                  health?.postgresql?.error || "API unreachable"
+                }). Please retry in a moment.`}
           </span>
-          <button type="button" className="icon-btn" onClick={() => checkHealth({ allowRetry: true })} title="Recheck PostgreSQL">
+          <button type="button" className="icon-btn" onClick={() => checkHealth({ allowRetry: true })} title="Recheck connection">
             <RefreshCw size={13} />
           </button>
         </div>
@@ -228,7 +228,7 @@ export function AuthPage() {
             </label>
             <button type="submit" className="primary-button full-width" disabled={busy}>
               <ShieldCheck size={15} />
-              {busy ? "Creating PostgreSQL Workspace..." : "Create Company Workspace"}
+              {busy ? "Creating Workspace..." : "Create Company Workspace"}
             </button>
           </form>
         )}

@@ -64,16 +64,29 @@ export function DashboardPage() {
 
   const totalActions =
     kpis.pendingActionItems + kpis.completedActionItems + kpis.overdueTasks;
+  const totalWeeklyMeetings = (data?.weeklyActivity || []).reduce(
+    (sum, d) => sum + Number(d.meetings || 0),
+    0
+  );
+  const firstName = String(user?.name || "there").split(" ")[0];
+  const todayLabel = new Date().toLocaleDateString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
 
   return (
     <div className="dashboard-page">
       <div className="welcome-section">
         <div>
-          <p className="eyebrow">POSTGRESQL WORKSPACE INTELLIGENCE</p>
-          <h1>Welcome, {user?.name}.</h1>
+          <p className="eyebrow">WORKSPACE OVERVIEW</p>
+          <h1>
+            Welcome back, {firstName}.
+            <span className="welcome-date">{todayLabel}</span>
+          </h1>
           <p className="welcome-description">
-            Live workspace metrics for <strong>{company?.name}</strong>. All
-            figures are calculated from stored PostgreSQL records.
+            Live meetings, summaries, and follow-up commitments for{" "}
+            <strong>{company?.name}</strong>.
           </p>
         </div>
 
@@ -99,92 +112,135 @@ export function DashboardPage() {
 
       {error && <div className="error-banner">{error}</div>}
 
-      <div className="stats-grid-8">
-        <StatCard
-          title="Total Meetings"
-          value={loading ? "—" : kpis.totalMeetings}
-          description="Meetings recorded in PostgreSQL"
-          icon={Radio}
-          tone="blue"
-        />
+      {/* Primary Hero KPIs */}
+      <div className="stats-grid-4">
         <StatCard
           title="Meetings This Week"
-          value={loading ? "—" : kpis.meetingsThisWeek}
+          value={kpis.meetingsThisWeek}
           description="Last 7 days"
           icon={CalendarDays}
-          tone="indigo"
-        />
-        <StatCard
-          title="Meeting Hours"
-          value={loading ? "—" : `${kpis.totalMeetingHours}h`}
-          description="Cumulative duration"
-          icon={Clock}
-          tone="navy"
-        />
-        <StatCard
-          title="AI Summaries"
-          value={loading ? "—" : kpis.aiSummariesGenerated}
-          description="Structured reports saved"
-          icon={Sparkles}
           tone="blue"
+          loading={loading}
+          onClick={() => navigateTo("Meeting Memory")}
         />
         <StatCard
           title="Pending Actions"
-          value={loading ? "—" : kpis.pendingActionItems}
-          description="Pending & in progress"
+          value={kpis.pendingActionItems}
+          description="Open & in progress"
           icon={CheckSquare}
           tone="amber"
-        />
-        <StatCard
-          title="Completed Actions"
-          value={loading ? "—" : kpis.completedActionItems}
-          description="Marked completed"
-          icon={CheckCircle2}
-          tone="emerald"
+          loading={loading}
+          onClick={() => navigateTo("Action Items")}
         />
         <StatCard
           title="Overdue Tasks"
-          value={loading ? "—" : kpis.overdueTasks}
-          description="Requires immediate follow-up"
+          value={kpis.overdueTasks}
+          description={kpis.overdueTasks > 0 ? "Needs follow-up" : "All on track"}
           icon={AlertTriangle}
-          tone="rose"
+          tone={kpis.overdueTasks > 0 ? "rose" : "emerald"}
+          loading={loading}
+          onClick={() => navigateTo("Commitment Tracker")}
         />
         <StatCard
-          title="Avg. Duration"
-          value={loading ? "—" : `${kpis.averageMeetingDuration}m`}
-          description="Minutes per meeting"
-          icon={Timer}
+          title="AI Summaries"
+          value={kpis.aiSummariesGenerated}
+          description="Structured reports ready"
+          icon={Sparkles}
           tone="indigo"
+          loading={loading}
+          onClick={() => navigateTo("AI Meeting Summaries")}
         />
+      </div>
+
+      {/* Compact Secondary Metrics Strip */}
+      <div className="stats-secondary-strip">
+        <div className="mini-stat-tile">
+          <div className="mini-stat-left">
+            <span className="mini-stat-icon"><Radio size={14} /></span>
+            <span className="mini-stat-label">Total Meetings</span>
+          </div>
+          <strong className="mini-stat-value">{loading ? "—" : kpis.totalMeetings}</strong>
+        </div>
+        <div className="mini-stat-tile">
+          <div className="mini-stat-left">
+            <span className="mini-stat-icon"><Clock size={14} /></span>
+            <span className="mini-stat-label">Meeting Hours</span>
+          </div>
+          <strong className="mini-stat-value">{loading ? "—" : `${kpis.totalMeetingHours}h`}</strong>
+        </div>
+        <div className="mini-stat-tile">
+          <div className="mini-stat-left">
+            <span className="mini-stat-icon"><CheckCircle2 size={14} /></span>
+            <span className="mini-stat-label">Completed Tasks</span>
+          </div>
+          <strong className="mini-stat-value">{loading ? "—" : kpis.completedActionItems}</strong>
+        </div>
+        <div className="mini-stat-tile">
+          <div className="mini-stat-left">
+            <span className="mini-stat-icon"><Timer size={14} /></span>
+            <span className="mini-stat-label">Avg. Duration</span>
+          </div>
+          <strong className="mini-stat-value">{loading ? "—" : `${kpis.averageMeetingDuration}m`}</strong>
+        </div>
       </div>
 
       <div className="dashboard-bottom-grid mb-20">
         <div className="content-card">
           <div className="card-heading">
             <div>
-              <h3>Meeting Activity (Last 7 Days)</h3>
-              <p>Calculated from PostgreSQL meeting dates</p>
+              <h3>Meeting Activity</h3>
+              <p>Sessions recorded over the last 7 days</p>
             </div>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => navigateTo("Live Meeting Intelligence")}
+            >
+              Record <ArrowUpRight size={14} />
+            </button>
           </div>
 
-          <div className="chart-container">
-            <ResponsiveContainer width="100%" height={230}>
-              <BarChart data={data?.weeklyActivity || []}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf1f7" />
-                <XAxis dataKey="day" axisLine={false} tickLine={false} />
-                <YAxis allowDecimals={false} axisLine={false} tickLine={false} />
-                <Tooltip />
-                <Bar dataKey="meetings" fill="#2563eb" radius={[6, 6, 0, 0]} maxBarSize={38} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {!loading && totalWeeklyMeetings === 0 ? (
+            <EmptyState
+              icon={CalendarDays}
+              title="No meetings in the last 7 days"
+              description="Start a meeting capture or sync your Teams calendar to populate weekly activity."
+              action={
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => navigateTo("Live Meeting Intelligence")}
+                >
+                  Open Live Meetings
+                </button>
+              }
+            />
+          ) : (
+            <div className="chart-container">
+              <ResponsiveContainer width="100%" height={230}>
+                <BarChart data={data?.weeklyActivity || []}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf1f7" />
+                  <XAxis dataKey="day" axisLine={false} tickLine={false} />
+                  <YAxis allowDecimals={false} axisLine={false} tickLine={false} />
+                  <Tooltip />
+                  <Bar
+                    dataKey="meetings"
+                    fill="#2563eb"
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={38}
+                    isAnimationActive={false}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </div>
 
         <div className="content-card">
           <div className="card-heading">
             <div>
               <h3>Action Item Distribution</h3>
-              <p>Live status breakdown across stored tasks</p>
+              <p>Live status breakdown across assigned tasks</p>
             </div>
             <button
               type="button"
@@ -199,7 +255,7 @@ export function DashboardPage() {
             <EmptyState
               icon={CheckSquare}
               title="No action items yet"
-              description="Action items created manually or extracted from meetings will appear here."
+              description="Tasks added manually or extracted from meeting summaries appear here."
               action={
                 <button
                   type="button"
@@ -212,8 +268,8 @@ export function DashboardPage() {
             />
           ) : (
             <div className="progress-chart-layout">
-              <div className="donut-wrapper">
-                <ResponsiveContainer width="100%" height={210}>
+              <div className="donut-center-wrap">
+                <ResponsiveContainer width="100%" height={200}>
                   <PieChart>
                     <Pie
                       data={data?.actionProgress || []}
@@ -221,9 +277,10 @@ export function DashboardPage() {
                       nameKey="name"
                       cx="50%"
                       cy="50%"
-                      innerRadius={52}
-                      outerRadius={78}
+                      innerRadius={58}
+                      outerRadius={82}
                       paddingAngle={3}
+                      isAnimationActive={false}
                     >
                       {(data?.actionProgress || []).map((entry) => (
                         <Cell key={entry.name} fill={entry.color} />
@@ -232,6 +289,10 @@ export function DashboardPage() {
                     <Tooltip />
                   </PieChart>
                 </ResponsiveContainer>
+                <div className="donut-center-label">
+                  <strong>{totalActions}</strong>
+                  <span>Tasks</span>
+                </div>
               </div>
               <div className="chart-legend-list">
                 {(data?.actionProgress || []).map((seg) => (
@@ -252,7 +313,7 @@ export function DashboardPage() {
           <div className="card-heading">
             <div>
               <h3>Recent Meetings</h3>
-              <p>Recorded and scheduled meetings</p>
+              <p>Click any meeting to review its summary</p>
             </div>
             <button
               type="button"
@@ -267,14 +328,14 @@ export function DashboardPage() {
             <EmptyState
               icon={Radio}
               title="No meetings recorded yet"
-              description="Start a meeting capture or log a session under Live Meeting Intelligence."
+              description="Start a meeting capture or sync your calendar under Live Meetings."
               action={
                 <button
                   type="button"
                   className="primary-button"
                   onClick={() => navigateTo("Live Meeting Intelligence")}
                 >
-                  Open Live Meeting Intelligence
+                  Start First Meeting
                 </button>
               }
             />
@@ -291,7 +352,11 @@ export function DashboardPage() {
                 </thead>
                 <tbody>
                   {data.recentMeetings.map((m) => (
-                    <tr key={m.id}>
+                    <tr
+                      key={m.id}
+                      className="clickable-row"
+                      onClick={() => navigateTo("AI Meeting Summaries")}
+                    >
                       <td>
                         <strong>{m.title}</strong>
                       </td>
@@ -329,13 +394,34 @@ export function DashboardPage() {
           {!data?.pendingTasks?.length ? (
             <EmptyState
               icon={CheckSquare}
-              title="No pending tasks"
-              description="Tasks added in Action Items or extracted from summaries appear here."
+              title="You're all caught up"
+              description="No pending commitments right now. New action items appear here automatically."
+              action={
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => navigateTo("Action Items")}
+                >
+                  Open Action Items
+                </button>
+              }
             />
           ) : (
             <div className="task-feed">
               {data.pendingTasks.map((t) => (
-                <div className="task-feed-row" key={t.id}>
+                <div
+                  className="task-feed-row task-feed-row-clickable"
+                  key={t.id}
+                  onClick={() => navigateTo("Action Items")}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      navigateTo("Action Items");
+                    }
+                  }}
+                >
                   <div className="task-feed-main">
                     <strong>{t.title}</strong>
                     <div className="task-feed-meta">

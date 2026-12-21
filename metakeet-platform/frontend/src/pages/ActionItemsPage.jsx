@@ -81,9 +81,9 @@ export function ActionItemsPage() {
     <div>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">POSTGRESQL TASK MANAGEMENT</p>
+          <p className="eyebrow">TASK MANAGEMENT</p>
           <h1>Action Items</h1>
-          <p>Create, assign, and track action items across List and Kanban views.</p>
+          <p>Assign, prioritize, and track follow-up tasks across List and Kanban views.</p>
         </div>
 
         <div className="segmented-control">

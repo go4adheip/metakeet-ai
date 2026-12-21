@@ -26,11 +26,10 @@ export function CommitmentTrackerPage() {
     <div>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">CONNECTED TO ACTION ITEMS</p>
+          <p className="eyebrow">ACCOUNTABILITY & FOLLOW-THROUGH</p>
           <h1>Commitment Tracker</h1>
           <p>
-            Accountability metrics computed live from PostgreSQL action_items
-            records.
+            Track completion rates, ownership, and overdue commitments across your team.
           </p>
         </div>
       </div>

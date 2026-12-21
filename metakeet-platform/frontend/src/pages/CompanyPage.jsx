@@ -44,7 +44,7 @@ export function CompanyPage() {
         microsoftTenantId: workspace.company.microsoftTenantId,
       });
       setCompany(res.company);
-      setFeedback("Company profile updated in PostgreSQL.");
+      setFeedback("Company profile updated.");
     } catch (err) {
       setError(err.message);
     }
@@ -79,7 +79,7 @@ export function CompanyPage() {
         title: "",
         departmentId: "",
       });
-      setFeedback("Employee account created with bcrypt password hash.");
+      setFeedback("Employee account created securely.");
       loadWorkspace();
     } catch (err) {
       setError(err.message);
@@ -99,7 +99,7 @@ export function CompanyPage() {
     <div>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">POSTGRESQL MULTI-TENANT RBAC</p>
+          <p className="eyebrow">ORGANIZATION &amp; ACCESS</p>
           <h1>Company Management</h1>
           <p>
             Manage organization profile, Microsoft 365 Tenant ID, departments,

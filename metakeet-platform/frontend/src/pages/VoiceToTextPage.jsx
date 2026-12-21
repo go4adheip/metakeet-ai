@@ -282,7 +282,7 @@ export function VoiceToTextPage() {
       });
       setNotes((prev) => [res.note, ...prev]);
       setTitle("");
-      setFeedback("Saved voice dictation to PostgreSQL.");
+      setFeedback("Voice dictation saved.");
     } catch (err) {
       setError(err.message);
     }
@@ -313,12 +313,12 @@ export function VoiceToTextPage() {
     <div className="vtt-page">
       <div className="page-heading">
         <div>
-          <p className="eyebrow">MANDATORY CORE MODULE</p>
+          <p className="eyebrow">VOICE PRODUCTIVITY</p>
           <h1>Universal Voice-to-Text</h1>
           <p>
-            System-wide dictation via Electron global shortcut (
-            <code>Ctrl+Shift+Space</code>), live Chromium SpeechRecognition, and
-            Faster-Whisper server transcription saved to PostgreSQL.
+            System-wide dictation via global shortcut (
+            <code>Ctrl+Shift+Space</code>), live speech recognition, and
+            high-accuracy audio transcription saved to your workspace.
           </p>
         </div>
 
@@ -331,7 +331,7 @@ export function VoiceToTextPage() {
                   }${sttStatus.vadEnabled ? " · VAD" : ""})`
                 : sttStatus?.endpointConfigured
                 ? "STT Worker Unreachable (or waking up)"
-                : "STT_API_URL Not Configured"
+                : "Speech Service Not Configured"
             }
             variant={sttStatus?.endpointReachable ? "success" : "warning"}
           />
@@ -483,7 +483,7 @@ export function VoiceToTextPage() {
             disabled={!transcriptText.trim()}
           >
             <Save size={14} />
-            Save to PostgreSQL
+            Save Dictation
           </button>
         </div>
       </div>
@@ -492,7 +492,7 @@ export function VoiceToTextPage() {
         <div className="card-heading">
           <div>
             <h3>Saved Voice Dictations ({notes.length})</h3>
-            <p>Stored permanently in PostgreSQL voice_notes table</p>
+            <p>Your saved voice dictations and transcripts</p>
           </div>
         </div>
 
@@ -500,7 +500,7 @@ export function VoiceToTextPage() {
           <EmptyState
             icon={Mic}
             title="No saved dictations yet"
-            description="Start live dictation or transcribe an audio file and click Save to PostgreSQL."
+            description="Start live dictation or transcribe an audio file and click Save Dictation."
           />
         ) : (
           <div className="notes-list">

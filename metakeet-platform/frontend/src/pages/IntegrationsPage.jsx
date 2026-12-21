@@ -1,5 +1,13 @@
 import { useEffect, useState } from "react";
-import { Blocks, Download, ExternalLink, Settings2, ShieldCheck, Video, X } from "lucide-react";
+import { Blocks, CalendarDays, Download, ExternalLink, Mail, Settings2, ShieldCheck, Video, X } from "lucide-react";
+
+function getProviderVisual(id) {
+  if (id === "int_teams") return { Icon: Video, cls: "provider-badge-teams" };
+  if (id === "int_outlook") return { Icon: Mail, cls: "provider-badge-outlook" };
+  if (id === "int_gmail") return { Icon: Mail, cls: "provider-badge-gmail" };
+  if (id === "int_gcal") return { Icon: CalendarDays, cls: "provider-badge-gcal" };
+  return { Icon: Blocks, cls: "" };
+}
 import { getBackendOrigin, platformApi } from "../services/api";
 import { StatusBadge } from "../components/ui/Common";
 
@@ -176,8 +184,8 @@ export function IntegrationsPage() {
               variant={teamsStatus.clientConfigured ? "success" : "warning"}
             />
             <StatusBadge
-              label={`AZURE_CLIENT_SECRET (.env): ${
-                teamsStatus.secretConfigured ? "Set" : "Missing"
+              label={`Client Secret: ${
+                teamsStatus.secretConfigured ? "Configured" : "Missing"
               }`}
               variant={teamsStatus.secretConfigured ? "success" : "warning"}
             />
@@ -295,29 +303,32 @@ export function IntegrationsPage() {
       {aiServices && (
         <div className="content-card mb-20">
           <div className="card-heading">
-            <h3>Server AI Environment Status (.env)</h3>
+            <div>
+              <h3>AI Engine Status</h3>
+              <p>Live readiness of speech recognition, summarization, and screen OCR services.</p>
+            </div>
             <ShieldCheck size={17} />
           </div>
           <div className="header-actions">
             <StatusBadge
-              label={`STT_API_URL: ${aiServices.sttConfigured ? "Configured" : "Not Set"}`}
+              label={`Speech-to-Text: ${aiServices.sttConfigured ? "Ready" : "Not Configured"}`}
               variant={aiServices.sttConfigured ? "success" : "warning"}
             />
             <StatusBadge
               label={
                 aiServices.llmConfigured
-                  ? `LLM_API_URL: Configured${
+                  ? `Summary AI: Ready${
                       aiServices.llmModel ? ` (${aiServices.llmModel})` : ""
                     }`
-                  : "LLM_API_URL: Not Set (Required for AI Summaries & MOM)"
+                  : "Summary AI: Not Configured"
               }
               variant={aiServices.llmConfigured ? "success" : "warning"}
             />
             <StatusBadge
               label={
                 aiServices.ocrConfigured
-                  ? "OCR_API_URL: Configured"
-                  : "OCR_API_URL: Optional / Disabled"
+                  ? "Screen OCR: Enabled"
+                  : "Screen OCR: Optional"
               }
               variant={aiServices.ocrConfigured ? "success" : "neutral"}
             />
@@ -355,11 +366,13 @@ export function IntegrationsPage() {
       )}
 
       <div className="integrations-grid">
-        {integrations.map((item) => (
+        {integrations.map((item) => {
+          const { Icon: ProviderIcon, cls: providerCls } = getProviderVisual(item.id);
+          return (
           <div className="content-card integration-card" key={item.id}>
             <div className="integration-top">
-              <div className="feature-icon">
-                <Blocks size={18} />
+              <div className={`feature-icon ${providerCls}`}>
+                <ProviderIcon size={18} />
               </div>
               <StatusBadge
                 label={item.status}
@@ -419,7 +432,8 @@ export function IntegrationsPage() {
               )}
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
 
       {configuring && (

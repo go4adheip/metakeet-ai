@@ -9,14 +9,14 @@ export function Topbar() {
   const isChecking = backendStatus === "checking" || backendStatus === "waking";
   const isElectron = Boolean(window.metakeetDesktop?.isElectron);
   const statusLabel = pgConnected
-    ? "PostgreSQL Connected"
+    ? "System Online"
     : backendStatus === "waking"
-    ? "Waking Backend..."
+    ? "Waking Server..."
     : backendStatus === "checking"
     ? "Connecting..."
-    : "PostgreSQL Disconnected";
+    : "Service Offline";
   const shortStatusLabel = pgConnected
-    ? "Connected"
+    ? "Online"
     : backendStatus === "waking"
     ? "Waking..."
     : backendStatus === "checking"

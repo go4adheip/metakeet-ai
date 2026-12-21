@@ -68,7 +68,7 @@ export function TranscriptionPage() {
         provider: "manual-or-stt",
         segments,
       });
-      setFeedback("Transcript saved to PostgreSQL.");
+      setFeedback("Transcript saved.");
     } catch (err) {
       setError(err.message);
     }
@@ -133,9 +133,9 @@ export function TranscriptionPage() {
     <div>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">POSTGRESQL TRANSCRIPTS</p>
+          <p className="eyebrow">TRANSCRIPTS & CAPTIONS</p>
           <h1>AI Transcription</h1>
-          <p>Speaker-labeled transcripts linked directly to meeting records.</p>
+          <p>Speaker-labeled meeting transcripts ready to review, highlight, and export.</p>
         </div>
 
         <div className="header-actions">

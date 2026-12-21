@@ -61,7 +61,7 @@ export function EmailCenterPage() {
         recipients: active.recipients || [],
       });
       updateLocal(res.draft);
-      setFeedback("Email draft saved to PostgreSQL.");
+      setFeedback("Email draft saved.");
     } catch (err) {
       setError(err.message);
     }
@@ -112,8 +112,8 @@ export function EmailCenterPage() {
           <p className="eyebrow">EXPLICIT APPROVAL REQUIRED</p>
           <h1>Email Center</h1>
           <p>
-            Manage PostgreSQL email drafts and dispatch via authenticated
-            Microsoft Outlook or Gmail OAuth.
+            Manage follow-up email drafts and send via connected Microsoft
+            Outlook or Gmail accounts.
           </p>
         </div>
 

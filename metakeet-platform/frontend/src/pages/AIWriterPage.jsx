@@ -44,7 +44,7 @@ export function AIWriterPage() {
         body: draft.content,
         recipients: [],
       });
-      setFeedback("Saved draft to Email Center (PostgreSQL email_drafts).");
+      setFeedback("Saved draft to Email Center.");
     } catch (err) {
       setError(err.message);
     }
@@ -54,11 +54,11 @@ export function AIWriterPage() {
     <div>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">INDEPENDENT COMPOSITION ENGINE</p>
+          <p className="eyebrow">EXECUTIVE WRITING ASSISTANT</p>
           <h1>AI Writer</h1>
           <p>
-            Compose follow-up emails, executive briefs, and minutes strictly from
-            stored PostgreSQL meeting records.
+            Compose follow-up emails, executive briefs, and minutes directly from
+            recorded meeting context.
           </p>
         </div>
       </div>

@@ -28,7 +28,7 @@ export function SettingsPage() {
         settings,
       });
       setCompany(res.company);
-      setFeedback("Settings & retention policy saved to PostgreSQL.");
+      setFeedback("Settings & retention policy saved.");
     } catch (err) {
       setError(err.message);
     }
@@ -51,8 +51,8 @@ export function SettingsPage() {
           <p className="eyebrow">PREFERENCES, PRIVACY & AUDIT LOGS</p>
           <h1>Settings</h1>
           <p>
-            Configure audio/video capture preferences, PostgreSQL retention
-            policies, and inspect audit logs.
+            Configure audio/video capture preferences, recording retention
+            policies, and workspace audit logs.
           </p>
         </div>
       </div>
@@ -179,7 +179,7 @@ export function SettingsPage() {
                 setSettings({ ...settings, screenShareAnalysis: e.target.checked })
               }
             />
-            <span>Enable screen-share frame OCR when OCR_API_URL is configured</span>
+            <span>Enable screen-share text extraction (OCR) when available</span>
           </label>
 
           <div className="header-actions">
@@ -193,12 +193,12 @@ export function SettingsPage() {
         </form>
 
         <div className="content-card">
-          <h3>PostgreSQL Audit Logs ({auditLogs.length})</h3>
+          <h3>Workspace Audit Logs ({auditLogs.length})</h3>
           {auditLogs.length === 0 ? (
             <EmptyState
               icon={Shield}
               title="No audit events yet"
-              description="Workspace actions are logged automatically to PostgreSQL."
+              description="Workspace actions are logged automatically."
             />
           ) : (
             <div className="table-responsive">
