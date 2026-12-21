@@ -15,6 +15,13 @@ export function Topbar() {
     : backendStatus === "checking"
     ? "Connecting..."
     : "PostgreSQL Disconnected";
+  const shortStatusLabel = pgConnected
+    ? "Connected"
+    : backendStatus === "waking"
+    ? "Waking..."
+    : backendStatus === "checking"
+    ? "Connecting..."
+    : "Offline";
 
   return (
     <header className="topbar">
@@ -25,11 +32,11 @@ export function Topbar() {
           onClick={() => setMobileMenuOpen(true)}
           aria-label="Open menu"
         >
-          <Menu size={20} />
+          <Menu size={18} />
         </button>
 
         <div className="breadcrumb">
-          <span>{company?.name || "Workspace"}</span>
+          <span className="breadcrumb-prefix">{company?.name || "Workspace"}</span>
           <span className="breadcrumb-sep">/</span>
           <strong>{activePage}</strong>
         </div>
@@ -56,7 +63,8 @@ export function Topbar() {
           }
         >
           <Database size={13} />
-          <span>{statusLabel}</span>
+          <span className="db-status-pill-full">{statusLabel}</span>
+          <span className="db-status-pill-short">{shortStatusLabel}</span>
           <RefreshCw size={11} />
         </button>
       </div>

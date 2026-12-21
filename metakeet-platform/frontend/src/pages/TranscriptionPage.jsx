@@ -216,7 +216,7 @@ export function TranscriptionPage() {
             </div>
           </div>
 
-          <form className="invite-bar mb-16" onSubmit={addSegment}>
+          <form className="invite-bar invite-bar-3 mb-16" onSubmit={addSegment}>
             <input
               type="text"
               placeholder="Speaker name"

@@ -307,6 +307,67 @@ export function SummariesPage() {
                   )}
                 </ul>
               </div>
+              <div className="summary-block">
+                <h4>5. Operational Controls</h4>
+                <ul>
+                  {(summary.operationalControls?.length
+                    ? summary.operationalControls
+                    : ["None specified"]
+                  ).map((item, i) => (
+                    <li key={i}>{typeof item === "string" ? item : item?.description || JSON.stringify(item)}</li>
+                  ))}
+                </ul>
+              </div>
+              <div className="summary-block">
+                <h4>6. Business Development & Strategy</h4>
+                <ul>
+                  {(summary.businessDevelopment?.length
+                    ? summary.businessDevelopment
+                    : ["None specified"]
+                  ).map((item, i) => (
+                    <li key={i}>{typeof item === "string" ? item : item?.description || JSON.stringify(item)}</li>
+                  ))}
+                </ul>
+              </div>
+              <div className="summary-block">
+                <h4>7. Issues & Challenges</h4>
+                <ul>
+                  {(summary.issuesAndChallenges?.length
+                    ? summary.issuesAndChallenges
+                    : ["None reported"]
+                  ).map((item, i) => (
+                    <li key={i}>{typeof item === "string" ? item : item?.description || JSON.stringify(item)}</li>
+                  ))}
+                </ul>
+              </div>
+              <div className="summary-block">
+                <h4>8. Agreed Action Items</h4>
+                <ul>
+                  {(summary.agreedActionItems?.length
+                    ? summary.agreedActionItems
+                    : ["None recorded"]
+                  ).map((item, i) => (
+                    <li key={i}>
+                      {typeof item === "string"
+                        ? item
+                        : [item?.task || item?.title, item?.owner || item?.assignee, item?.deadline]
+                            .filter(Boolean)
+                            .join(" — ") || JSON.stringify(item)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div className="summary-block full-span">
+                <h4>9. Pending Discussions</h4>
+                <ul>
+                  {(summary.pendingDiscussions?.length
+                    ? summary.pendingDiscussions
+                    : ["None pending"]
+                  ).map((item, i) => (
+                    <li key={i}>{typeof item === "string" ? item : item?.description || JSON.stringify(item)}</li>
+                  ))}
+                </ul>
+              </div>
               <div className="summary-block full-span">
                 <h4>10. Next Steps</h4>
                 <ul>
@@ -317,6 +378,16 @@ export function SummariesPage() {
                   )}
                 </ul>
               </div>
+              {summary.visualObservations?.length > 0 && (
+                <div className="summary-block full-span">
+                  <h4>Visual Observations</h4>
+                  <ul>
+                    {summary.visualObservations.map((v, i) => (
+                      <li key={i}>{typeof v === "string" ? v : v?.description || JSON.stringify(v)}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
         </div>

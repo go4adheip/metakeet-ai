@@ -120,6 +120,7 @@ export function Sidebar() {
                   key={item.name}
                   type="button"
                   className={`nav-item ${activePage === item.name ? "active" : ""}`}
+                  aria-current={activePage === item.name ? "page" : undefined}
                   onClick={() => navigateTo(item.name)}
                 >
                   <Icon size={16} />

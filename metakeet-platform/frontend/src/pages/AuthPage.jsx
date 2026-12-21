@@ -133,18 +133,20 @@ export function AuthPage() {
               {busy ? "Signing In..." : "Sign In to Workspace"}
             </button>
 
-            <button
-              type="button"
-              className="secondary-button full-width"
-              onClick={() =>
-                setLoginForm({
-                  email: "admin@metakeet.ai",
-                  password: "MetakeetUser@2026",
-                })
-              }
-            >
-              Fill Initial PostgreSQL Login (admin@metakeet.ai)
-            </button>
+            {import.meta.env.DEV && (
+              <button
+                type="button"
+                className="secondary-button full-width"
+                onClick={() =>
+                  setLoginForm({
+                    email: "admin@metakeet.ai",
+                    password: "MetakeetUser@2026",
+                  })
+                }
+              >
+                Fill Initial PostgreSQL Login (admin@metakeet.ai)
+              </button>
+            )}
           </form>
         ) : (
           <form className="form-stack" onSubmit={handleRegister}>

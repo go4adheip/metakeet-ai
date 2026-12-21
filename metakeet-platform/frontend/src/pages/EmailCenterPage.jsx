@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import { Mail, Plus, Save, Send, ShieldAlert } from "lucide-react";
+import { Mail, Plus, Save, Send, ShieldAlert, X } from "lucide-react";
 import { platformApi } from "../services/api";
+import { usePlatform } from "../context/platformStore";
 import { EmptyState, StatusBadge } from "../components/ui/Common";
 
 export function EmailCenterPage() {
+  const { user } = usePlatform();
   const [drafts, setDrafts] = useState([]);
   const [selectedId, setSelectedId] = useState("");
   const [recipientInput, setRecipientInput] = useState("");
@@ -39,7 +41,7 @@ export function EmailCenterPage() {
     try {
       const res = await platformApi.createEmailDraft({
         subject: "Meeting Follow-up",
-        body: "Dear Team,\n\nPlease find the meeting summary below.\n\nRegards,\nMETAKEET AI",
+        body: `Dear Team,\n\nPlease find the meeting summary below.\n\nRegards,\n${user?.name || "Team"}`,
         recipients: [],
       });
       setDrafts((prev) => [res.draft, ...prev]);
@@ -71,6 +73,13 @@ export function EmailCenterPage() {
     const next = [...new Set([...(active.recipients || []), recipientInput.trim()])];
     updateLocal({ recipients: next });
     setRecipientInput("");
+  };
+
+  const removeRecipient = (email) => {
+    if (!active) return;
+    updateLocal({
+      recipients: (active.recipients || []).filter((r) => r !== email),
+    });
   };
 
   const executeSend = async () => {
@@ -176,6 +185,15 @@ export function EmailCenterPage() {
                 {(active.recipients || []).map((r) => (
                   <span className="recipient-chip selected" key={r}>
                     {r}
+                    <button
+                      type="button"
+                      className="recipient-chip-remove"
+                      onClick={() => removeRecipient(r)}
+                      aria-label={`Remove ${r}`}
+                      title={`Remove ${r}`}
+                    >
+                      <X size={12} />
+                    </button>
                   </span>
                 ))}
               </div>
@@ -230,6 +248,11 @@ export function EmailCenterPage() {
                 Approve sending <strong>{active.subject}</strong> to{" "}
                 {(active.recipients || []).join(", ") || "0 recipients"}?
               </p>
+              {(active.recipients || []).length === 0 && (
+                <div className="error-banner mt-16" style={{ marginBottom: 0 }}>
+                  Add at least one recipient before sending this email.
+                </div>
+              )}
             </div>
             <div className="modal-footer">
               <button
@@ -239,7 +262,12 @@ export function EmailCenterPage() {
               >
                 Cancel
               </button>
-              <button type="button" className="primary-button" onClick={executeSend}>
+              <button
+                type="button"
+                className="primary-button"
+                disabled={(active.recipients || []).length === 0}
+                onClick={executeSend}
+              >
                 Approve & Send
               </button>
             </div>
