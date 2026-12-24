@@ -14,6 +14,7 @@ import {
   fetchLatestTeamsTranscript,
   fetchTeamsCalendarMeetings,
   getValidTeamsToken,
+  graphFetch,
   resolveOnlineMeetingId,
   upsertTeamsMeetingInDb,
 } from "./teamsGraph.service.js";
@@ -143,9 +144,12 @@ router.get("/meetings/:onlineMeetingId/transcripts", async (req, res, next) => {
       req.params.onlineMeetingId
     )}/transcripts`;
 
-    const graphRes = await fetch(url, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
+    const graphRes = await graphFetch(
+      url,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+      15000,
+      "Microsoft Graph transcripts"
+    );
 
     if (!graphRes.ok) {
       const errText = await graphRes.text();
@@ -177,38 +181,60 @@ router.post("/sync", async (req, res, next) => {
       top: 25,
     });
 
+    const SYNC_CONCURRENCY = 4;
+    const TRANSCRIPT_TIME_BUDGET_MS = 55000;
+    const syncStartedAt = Date.now();
+
     let importedCount = 0;
     let updatedCount = 0;
     let transcriptsImported = 0;
+    let transcriptsSkippedDueToBudget = 0;
     const syncedMeetings = [];
 
-    for (const m of meetings) {
-      let transcriptData = null;
-      if (includeTranscripts && m.joinUrl) {
-        const onlineMeetingId = await resolveOnlineMeetingId(accessToken, m.joinUrl);
-        if (onlineMeetingId) {
-          transcriptData = await fetchLatestTeamsTranscript(accessToken, onlineMeetingId);
-        }
+    for (let i = 0; i < meetings.length; i += SYNC_CONCURRENCY) {
+      const batch = meetings.slice(i, i + SYNC_CONCURRENCY);
+      const batchResults = await Promise.all(
+        batch.map(async (m) => {
+          let transcriptData = null;
+          if (includeTranscripts && m.joinUrl) {
+            if (Date.now() - syncStartedAt < TRANSCRIPT_TIME_BUDGET_MS) {
+              const onlineMeetingId = await resolveOnlineMeetingId(
+                accessToken,
+                m.joinUrl
+              );
+              if (onlineMeetingId) {
+                transcriptData = await fetchLatestTeamsTranscript(
+                  accessToken,
+                  onlineMeetingId
+                );
+              }
+            } else {
+              transcriptsSkippedDueToBudget += 1;
+            }
+          }
+
+          return upsertTeamsMeetingInDb({
+            companyId: req.companyId,
+            userId: req.user.id,
+            graphEventId: m.graphEventId,
+            title: m.title,
+            startTime: m.startTime,
+            durationMinutes: m.durationMinutes,
+            attendees: m.attendees,
+            transcriptData,
+          });
+        })
+      );
+
+      for (const result of batchResults) {
+        if (result.created) importedCount += 1;
+        else updatedCount += 1;
+        if (result.transcriptImported) transcriptsImported += 1;
+        syncedMeetings.push({
+          ...result.meeting,
+          transcriptImported: result.transcriptImported,
+        });
       }
-
-      const result = await upsertTeamsMeetingInDb({
-        companyId: req.companyId,
-        userId: req.user.id,
-        graphEventId: m.graphEventId,
-        title: m.title,
-        startTime: m.startTime,
-        durationMinutes: m.durationMinutes,
-        attendees: m.attendees,
-        transcriptData,
-      });
-
-      if (result.created) importedCount += 1;
-      else updatedCount += 1;
-      if (result.transcriptImported) transcriptsImported += 1;
-      syncedMeetings.push({
-        ...result.meeting,
-        transcriptImported: result.transcriptImported,
-      });
     }
 
     await writeAuditLog({
@@ -218,7 +244,11 @@ router.post("/sync", async (req, res, next) => {
       actorRole: req.user.role,
       action: "TEAMS_CALENDAR_SYNCED",
       target: "Microsoft Teams (Graph API)",
-      detail: `Fetched ${meetings.length} meeting(s): ${importedCount} created, ${updatedCount} updated, ${transcriptsImported} transcript(s) imported`,
+      detail: `Fetched ${meetings.length} meeting(s): ${importedCount} created, ${updatedCount} updated, ${transcriptsImported} transcript(s) imported${
+        transcriptsSkippedDueToBudget > 0
+          ? `, ${transcriptsSkippedDueToBudget} transcript fetch(es) deferred`
+          : ""
+      }`,
       ipAddress: req.ip,
     });
 
@@ -227,6 +257,7 @@ router.post("/sync", async (req, res, next) => {
       importedCount,
       updatedCount,
       transcriptsImported,
+      transcriptsSkippedDueToBudget,
       meetings: syncedMeetings,
     });
   } catch (err) {

@@ -4,6 +4,37 @@ import { HttpError } from "../../middleware/errorHandler.js";
 import { decryptToken, encryptToken } from "../../services/tokenCrypto.js";
 import { validateWorkspaceMicrosoftAccount } from "./microsoftWorkspaceAuth.js";
 
+const GRAPH_DEFAULT_TIMEOUT_MS = 15000;
+
+/**
+ * Bounded fetch wrapper for Microsoft Graph and Microsoft OAuth endpoints so
+ * stalled upstream requests fail cleanly with HTTP 504 instead of hanging.
+ */
+export async function graphFetch(
+  url,
+  options = {},
+  timeoutMs = GRAPH_DEFAULT_TIMEOUT_MS,
+  contextLabel = "Microsoft Graph"
+) {
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+      throw new HttpError(
+        504,
+        `${contextLabel} request timed out after ${Math.round(timeoutMs / 1000)}s. Please try again in a moment.`
+      );
+    }
+    throw new HttpError(
+      502,
+      `${contextLabel} request failed: ${err?.message || "network error"}`
+    );
+  }
+}
+
 function formatVttTimestamp(rawTs = "") {
   const clean = String(rawTs).trim().split(".")[0];
   const parts = clean.split(":");
@@ -140,7 +171,7 @@ export async function getValidTeamsToken(companyId) {
     return tokens.access_token;
   }
 
-  const refreshRes = await fetch(
+  const refreshRes = await graphFetch(
     `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`,
     {
       method: "POST",
@@ -154,7 +185,9 @@ export async function getValidTeamsToken(companyId) {
           "openid profile offline_access User.Read Calendars.Read",
         grant_type: "refresh_token",
       }),
-    }
+    },
+    GRAPH_DEFAULT_TIMEOUT_MS,
+    "Microsoft OAuth token refresh"
   );
   const refreshed = await refreshRes.json();
   if (!refreshRes.ok || !refreshed.access_token) {
@@ -205,14 +238,16 @@ export async function fetchTeamsCalendarMeetings(
     $orderby: "start/dateTime desc",
   });
 
-  const graphRes = await fetch(
+  const graphRes = await graphFetch(
     `https://graph.microsoft.com/v1.0/me/calendarView?${params.toString()}`,
     {
       headers: {
         Authorization: `Bearer ${accessToken}`,
         Prefer: 'outlook.timezone="UTC"',
       },
-    }
+    },
+    GRAPH_DEFAULT_TIMEOUT_MS,
+    "Microsoft Graph calendar"
   );
 
   if (!graphRes.ok) {
@@ -256,10 +291,17 @@ export async function resolveOnlineMeetingId(accessToken, joinUrl) {
   if (!joinUrl) return null;
   const escaped = joinUrl.replace(/'/g, "''");
   const filter = encodeURIComponent(`JoinWebUrl eq '${escaped}'`);
-  const res = await fetch(
-    `https://graph.microsoft.com/v1.0/me/onlineMeetings?$filter=${filter}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
-  );
+  let res;
+  try {
+    res = await graphFetch(
+      `https://graph.microsoft.com/v1.0/me/onlineMeetings?$filter=${filter}`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+      10000,
+      "Microsoft Graph online meeting lookup"
+    );
+  } catch {
+    return null;
+  }
   if (!res.ok) return null;
   const data = await res.json();
   return data?.value?.[0]?.id || null;
@@ -267,12 +309,19 @@ export async function resolveOnlineMeetingId(accessToken, joinUrl) {
 
 export async function fetchLatestTeamsTranscript(accessToken, onlineMeetingId) {
   if (!onlineMeetingId) return null;
-  const listRes = await fetch(
-    `https://graph.microsoft.com/v1.0/me/onlineMeetings/${encodeURIComponent(
-      onlineMeetingId
-    )}/transcripts`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
-  );
+  let listRes;
+  try {
+    listRes = await graphFetch(
+      `https://graph.microsoft.com/v1.0/me/onlineMeetings/${encodeURIComponent(
+        onlineMeetingId
+      )}/transcripts`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+      10000,
+      "Microsoft Graph transcripts"
+    );
+  } catch (err) {
+    return { accessible: false, status: err?.status || 504, segments: [] };
+  }
   if (!listRes.ok) {
     return { accessible: false, status: listRes.status, segments: [] };
   }
@@ -285,12 +334,19 @@ export async function fetchLatestTeamsTranscript(accessToken, onlineMeetingId) {
     return { accessible: true, segments: [] };
   }
 
-  const vttRes = await fetch(
-    `https://graph.microsoft.com/v1.0/me/onlineMeetings/${encodeURIComponent(
-      onlineMeetingId
-    )}/transcripts/${encodeURIComponent(transcripts[0].id)}/content?$format=text/vtt`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
-  );
+  let vttRes;
+  try {
+    vttRes = await graphFetch(
+      `https://graph.microsoft.com/v1.0/me/onlineMeetings/${encodeURIComponent(
+        onlineMeetingId
+      )}/transcripts/${encodeURIComponent(transcripts[0].id)}/content?$format=text/vtt`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+      12000,
+      "Microsoft Graph transcript content"
+    );
+  } catch (err) {
+    return { accessible: false, status: err?.status || 504, segments: [] };
+  }
   if (!vttRes.ok) {
     return { accessible: false, status: vttRes.status, segments: [] };
   }

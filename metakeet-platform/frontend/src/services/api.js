@@ -44,7 +44,9 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
     return await fetch(url, { ...options, signal: controller.signal });
   } catch (err) {
     if (err?.name === "AbortError") {
-      const timeoutErr = new Error("Request timed out while waiting for the backend server.");
+      const timeoutErr = new Error(
+        "Request timed out while waiting for the backend server. If the server is waking up from inactivity (Render free tier can take 30–60 seconds), please wait a moment and try again."
+      );
       timeoutErr.name = "TimeoutError";
       timeoutErr.isTimeout = true;
       throw timeoutErr;
@@ -119,26 +121,70 @@ class PlatformApi {
     }
   }
 
-  async request(path, { method = "GET", body, timeoutMs = 20000 } = {}) {
-    const res = await fetchWithTimeout(
-      `${API_BASE}${path}`,
-      {
-        method,
-        headers: {
-          "Content-Type": "application/json",
-          ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
-        },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      },
-      timeoutMs
-    );
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const err = new Error(data.message || data.error || `HTTP ${res.status}`);
-      err.status = res.status;
-      throw err;
+  async request(
+    path,
+    {
+      method = "GET",
+      body,
+      timeoutMs = 20000,
+      retryOnTimeout = false,
+      retryTimeoutMs = 35000,
+      onSlow = null,
+      slowThresholdMs = 4000,
+    } = {}
+  ) {
+    let slowTimer = null;
+    if (typeof onSlow === "function") {
+      slowTimer = setTimeout(() => {
+        try {
+          onSlow();
+        } catch {
+          // Ignore UI notification callback errors
+        }
+      }, slowThresholdMs);
     }
-    return data;
+
+    const execute = async (attemptTimeoutMs) => {
+      const res = await fetchWithTimeout(
+        `${API_BASE}${path}`,
+        {
+          method,
+          headers: {
+            "Content-Type": "application/json",
+            ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        },
+        attemptTimeoutMs
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const err = new Error(data.message || data.error || `HTTP ${res.status}`);
+        err.status = res.status;
+        throw err;
+      }
+      return data;
+    };
+
+    try {
+      return await execute(timeoutMs);
+    } catch (err) {
+      const canRetry =
+        retryOnTimeout &&
+        String(method).toUpperCase() === "GET" &&
+        (err?.isTimeout || err?.name === "TimeoutError");
+      if (!canRetry) throw err;
+      if (typeof onSlow === "function") {
+        try {
+          onSlow({ retrying: true });
+        } catch {
+          // Ignore UI notification callback errors
+        }
+      }
+      return await execute(retryTimeoutMs);
+    } finally {
+      if (slowTimer) clearTimeout(slowTimer);
+    }
   }
 
   async uploadForm(path, formData, { timeoutMs = 180000 } = {}) {
@@ -178,11 +224,11 @@ class PlatformApi {
   register(payload) {
     return this.request("/auth/register", { method: "POST", body: payload });
   }
-  login(payload) {
-    return this.request("/auth/login", { method: "POST", body: payload });
+  login(payload, opts = {}) {
+    return this.request("/auth/login", { method: "POST", body: payload, ...opts });
   }
-  me(timeoutMs = 12000) {
-    return this.request("/auth/me", { timeoutMs });
+  me(timeoutMs = 15000, opts = {}) {
+    return this.request("/auth/me", { timeoutMs, ...opts });
   }
 
   // Dashboard & Team Analytics
@@ -359,25 +405,39 @@ class PlatformApi {
     );
   }
 
-  getTeamsStatus() {
-    return this.request("/teams/status");
-  }
-
-  getTeamsMeetings() {
-    return this.request("/teams/meetings");
-  }
-
-  syncTeamsMeetings(payload = { includeTranscripts: true }) {
-    return this.request("/teams/sync", {
-      method: "POST",
-      body: payload,
+  getTeamsStatus(opts = {}) {
+    return this.request("/teams/status", {
+      timeoutMs: 35000,
+      retryOnTimeout: true,
+      retryTimeoutMs: 45000,
+      ...opts,
     });
   }
 
-  importTeamsMeeting(payload) {
+  getTeamsMeetings(opts = {}) {
+    return this.request("/teams/meetings", {
+      timeoutMs: 45000,
+      retryOnTimeout: true,
+      retryTimeoutMs: 45000,
+      ...opts,
+    });
+  }
+
+  syncTeamsMeetings(payload = { includeTranscripts: true }, opts = {}) {
+    return this.request("/teams/sync", {
+      method: "POST",
+      body: payload,
+      timeoutMs: 90000,
+      ...opts,
+    });
+  }
+
+  importTeamsMeeting(payload, opts = {}) {
     return this.request("/teams/meetings/import", {
       method: "POST",
       body: payload,
+      timeoutMs: 45000,
+      ...opts,
     });
   }
 

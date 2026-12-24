@@ -80,6 +80,8 @@ export function TeamsSidePanelPage() {
   const [summaryRecord, setSummaryRecord] = useState(null);
   const [emailDraft, setEmailDraft] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [authChecking, setAuthChecking] = useState(false);
+  const [wakingMessage, setWakingMessage] = useState("");
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
 
@@ -87,6 +89,9 @@ export function TeamsSidePanelPage() {
   const streamRef = useRef(null);
   const chunksRef = useRef([]);
   const timerRef = useRef(null);
+  const sessionCheckRef = useRef(false);
+  const loginInFlightRef = useRef(false);
+  const busyInFlightRef = useRef(false);
 
   useEffect(() => {
     let mounted = true;
@@ -117,39 +122,88 @@ export function TeamsSidePanelPage() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!platformApi.token) return;
-    platformApi
-      .me()
-      .then((res) => {
-        setAuthUser(res.user);
-        setSpeakerName((prev) =>
-          prev === "Speaker" && res.user?.name ? res.user.name : prev
-        );
-        return platformApi.getCompanyWorkspace();
-      })
-      .then((ws) => {
-        setWorkspaceUsers(ws.users || []);
-      })
-      .catch(() => {
+  const restoreSession = async () => {
+    if (!platformApi.token || sessionCheckRef.current) return;
+    sessionCheckRef.current = true;
+    setAuthChecking(true);
+    setWakingMessage("");
+    setError("");
+    try {
+      const res = await platformApi.me(25000, {
+        retryOnTimeout: true,
+        retryTimeoutMs: 35000,
+        onSlow: (info) => {
+          setWakingMessage(
+            info?.retrying
+              ? "Backend is still waking up (Render free tier can take 30–60s). Retrying connection..."
+              : "Waiting for backend server to respond (Render free tier may be waking up)..."
+          );
+        },
+      });
+      setAuthUser(res.user);
+      setSpeakerName((prev) =>
+        prev === "Speaker" && res.user?.name ? res.user.name : prev
+      );
+      const ws = await platformApi
+        .getCompanyWorkspace()
+        .catch(() => ({ users: [] }));
+      setWorkspaceUsers(ws.users || []);
+    } catch (err) {
+      // Clear token ONLY on genuine auth errors (401/403), never on cold-start timeouts.
+      if (err?.status === 401 || err?.status === 403) {
         platformApi.setToken(null);
         setAuthUser(null);
-      });
+        setError("Your session expired. Please sign in again.");
+      } else {
+        setError(
+          err?.message ||
+            "Unable to reach backend right now. Your session is preserved — please retry."
+        );
+      }
+    } finally {
+      sessionCheckRef.current = false;
+      setAuthChecking(false);
+      setWakingMessage("");
+    }
+  };
+
+  useEffect(() => {
+    if (!platformApi.token) return undefined;
+    const timer = setTimeout(() => {
+      void restoreSession();
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const handlePanelLogin = async (e) => {
     e.preventDefault();
+    if (loginInFlightRef.current) return;
+    loginInFlightRef.current = true;
     setError("");
+    setWakingMessage("");
+    setBusy(true);
     try {
-      const res = await platformApi.login(loginForm);
+      const res = await platformApi.login(loginForm, {
+        timeoutMs: 35000,
+        onSlow: () =>
+          setWakingMessage(
+            "Signing in — waiting for backend server (Render free tier may be waking up)..."
+          ),
+      });
       platformApi.setToken(res.token);
       setAuthUser(res.user);
       setSpeakerName(res.user?.name || "Speaker");
-      const ws = await platformApi.getCompanyWorkspace().catch(() => ({ users: [] }));
+      const ws = await platformApi
+        .getCompanyWorkspace()
+        .catch(() => ({ users: [] }));
       setWorkspaceUsers(ws.users || []);
       setFeedback(`Signed in as ${res.user.name}.`);
     } catch (err) {
       setError(err.message);
+    } finally {
+      loginInFlightRef.current = false;
+      setBusy(false);
+      setWakingMessage("");
     }
   };
 
@@ -346,6 +400,8 @@ export function TeamsSidePanelPage() {
   };
 
   const saveMeetingAndRecording = async () => {
+    if (busyInFlightRef.current) return;
+    busyInFlightRef.current = true;
     setError("");
     setFeedback("");
     setBusy(true);
@@ -368,6 +424,7 @@ export function TeamsSidePanelPage() {
     } catch (err) {
       setError(err.message);
     } finally {
+      busyInFlightRef.current = false;
       setBusy(false);
     }
   };
@@ -412,6 +469,8 @@ export function TeamsSidePanelPage() {
   const importantPoints = segments.filter((s) => s.important);
 
   const generateAiSummary = async () => {
+    if (busyInFlightRef.current) return;
+    busyInFlightRef.current = true;
     setError("");
     setFeedback("");
     setBusy(true);
@@ -427,6 +486,7 @@ export function TeamsSidePanelPage() {
     } catch (err) {
       setError(err.message);
     } finally {
+      busyInFlightRef.current = false;
       setBusy(false);
     }
   };
@@ -476,6 +536,8 @@ export function TeamsSidePanelPage() {
   };
 
   const generateEmailDraft = async () => {
+    if (busyInFlightRef.current) return;
+    busyInFlightRef.current = true;
     setError("");
     setFeedback("");
     setBusy(true);
@@ -530,6 +592,7 @@ export function TeamsSidePanelPage() {
     } catch (err) {
       setError(err.message);
     } finally {
+      busyInFlightRef.current = false;
       setBusy(false);
     }
   };
@@ -590,7 +653,31 @@ export function TeamsSidePanelPage() {
         </label>
       </div>
 
-      {!authUser && (
+      {!authUser && platformApi.token && authChecking && (
+        <div className="info-banner mb-16">
+          <Clock size={15} />
+          <span>{wakingMessage || "Connecting to your METAKEET AI workspace..."}</span>
+        </div>
+      )}
+
+      {!authUser && platformApi.token && !authChecking && (
+        <div className="content-card form-stack mb-16">
+          <h3>Backend Connection Pending</h3>
+          <p style={{ fontSize: 12.5, opacity: 0.85 }}>
+            Your workspace session is still saved, but the backend did not respond in time.
+          </p>
+          <button
+            type="button"
+            className="primary-button full-width"
+            disabled={authChecking}
+            onClick={restoreSession}
+          >
+            Retry Connection
+          </button>
+        </div>
+      )}
+
+      {!authUser && !platformApi.token && (
         <form className="content-card form-stack mb-16" onSubmit={handlePanelLogin}>
           <h3>Sign In to Save to Workspace</h3>
           <input
@@ -609,12 +696,18 @@ export function TeamsSidePanelPage() {
             value={loginForm.password}
             onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
           />
-          <button type="submit" className="primary-button full-width">
-            Sign In
+          <button type="submit" className="primary-button full-width" disabled={busy}>
+            {busy ? "Signing In..." : "Sign In"}
           </button>
         </form>
       )}
 
+      {wakingMessage && !authChecking && (
+        <div className="info-banner mb-16">
+          <Clock size={15} />
+          <span>{wakingMessage}</span>
+        </div>
+      )}
       {error && <div className="error-banner">{error}</div>}
       {feedback && <div className="success-banner">{feedback}</div>}
 

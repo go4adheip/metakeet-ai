@@ -41,6 +41,8 @@ export function LiveMeetingsPage() {
   const [teamsStatus, setTeamsStatus] = useState(null);
   const [teamsMeetings, setTeamsMeetings] = useState([]);
   const [syncingTeams, setSyncingTeams] = useState(false);
+  const [teamsSlowMessage, setTeamsSlowMessage] = useState("");
+  const [importingIds, setImportingIds] = useState({});
   const [authorizedTrigger, setAuthorizedTrigger] = useState(null);
 
   const [status, setStatus] = useState("Idle");
@@ -85,6 +87,8 @@ export function LiveMeetingsPage() {
   const autoStopUploadRef = useRef(false);
   const startingCaptureRef = useRef(false);
   const callEndConsecutiveIdleRef = useRef(0);
+  const syncInFlightRef = useRef(false);
+  const importingIdsRef = useRef(new Set());
 
   const isElectronDesktop = Boolean(
     window.metakeetDesktop?.isElectron
@@ -113,12 +117,22 @@ export function LiveMeetingsPage() {
   }, [pendingMeetingTrigger, setPendingMeetingTrigger]);
 
   const syncTeamsCalendar = async () => {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
     setError("");
     setFeedback("");
+    setTeamsSlowMessage("");
     setSyncingTeams(true);
 
     try {
-      const res = await platformApi.getTeamsMeetings();
+      const res = await platformApi.getTeamsMeetings({
+        onSlow: (info) =>
+          setTeamsSlowMessage(
+            info?.retrying
+              ? "Backend is still waking up (Render free tier can take 30–60s). Retrying Teams calendar fetch..."
+              : "Waiting for backend server (Render free tier may be waking up) or Microsoft Graph..."
+          ),
+      });
 
       setTeamsMeetings(res.meetings || []);
 
@@ -128,40 +142,67 @@ export function LiveMeetingsPage() {
     } catch (err) {
       setError(err.message);
     } finally {
+      syncInFlightRef.current = false;
       setSyncingTeams(false);
+      setTeamsSlowMessage("");
     }
   };
 
   const syncAllTeamsToPostgres = async () => {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
     setError("");
     setFeedback("");
+    setTeamsSlowMessage("");
     setSyncingTeams(true);
 
     try {
-      const res = await platformApi.syncTeamsMeetings({
-        includeTranscripts: true,
-      });
+      const res = await platformApi.syncTeamsMeetings(
+        { includeTranscripts: true },
+        {
+          onSlow: () =>
+            setTeamsSlowMessage(
+              "Syncing Teams meetings and transcripts — this can take longer while the backend wakes up or queries Microsoft Graph..."
+            ),
+        }
+      );
 
       const statusRes = await platformApi.getTeamsStatus();
 
       setTeamsStatus(statusRes);
 
+      const skippedNote =
+        res.transcriptsSkippedDueToBudget > 0
+          ? ` (${res.transcriptsSkippedDueToBudget} transcript fetch(es) deferred to avoid timeout)`
+          : "";
       setFeedback(
-        `Teams sync complete: ${res.fetchedCount} fetched, ${res.importedCount} created, ${res.updatedCount} updated, ${res.transcriptsImported} transcript(s) imported.`
+        `Teams sync complete: ${res.fetchedCount} fetched, ${res.importedCount} created, ${res.updatedCount} updated, ${res.transcriptsImported} transcript(s) imported${skippedNote}.`
       );
     } catch (err) {
       setError(err.message);
     } finally {
+      syncInFlightRef.current = false;
       setSyncingTeams(false);
+      setTeamsSlowMessage("");
     }
   };
 
   const importMeeting = async (m) => {
+    const key = m?.graphEventId || m?.title || "meeting";
+    if (importingIdsRef.current.has(key)) return;
+    importingIdsRef.current.add(key);
+    setImportingIds((prev) => ({ ...prev, [key]: true }));
     setError("");
     setFeedback("");
+    setTeamsSlowMessage("");
 
     try {
-      const res = await platformApi.importTeamsMeeting(m);
+      const res = await platformApi.importTeamsMeeting(m, {
+        onSlow: () =>
+          setTeamsSlowMessage(
+            `Importing "${m.title}" — waiting for backend server or Microsoft Graph...`
+          ),
+      });
 
       setFeedback(
         `Imported "${m.title}"${
@@ -172,6 +213,14 @@ export function LiveMeetingsPage() {
       );
     } catch (err) {
       setError(err.message);
+    } finally {
+      importingIdsRef.current.delete(key);
+      setImportingIds((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setTeamsSlowMessage("");
     }
   };
 
@@ -792,7 +841,7 @@ export function LiveMeetingsPage() {
     setError("");
 
     setFeedback(
-      "Saving recording and running Faster-Whisper + Ollama AI pipeline..."
+      "Saving recording and running Faster-Whisper + Gemini AI pipeline..."
     );
 
     setSavingPipeline(true);
@@ -1396,9 +1445,18 @@ export function LiveMeetingsPage() {
                         <button
                           type="button"
                           className="secondary-button"
+                          disabled={Boolean(
+                            importingIds[
+                              m.graphEventId || m.title || "meeting"
+                            ]
+                          )}
                           onClick={() => importMeeting(m)}
                         >
-                          Import Meeting
+                          {importingIds[
+                            m.graphEventId || m.title || "meeting"
+                          ]
+                            ? "Importing..."
+                            : "Import Meeting"}
                         </button>
                       </div>
                     </td>
@@ -1406,6 +1464,13 @@ export function LiveMeetingsPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {teamsSlowMessage && (
+          <div className="info-banner mt-16">
+            <Clock size={15} />
+            <span>{teamsSlowMessage}</span>
           </div>
         )}
       </div>
