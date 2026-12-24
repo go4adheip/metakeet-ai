@@ -25,7 +25,7 @@ import { StatusBadge } from "../components/ui/Common";
 const AUDIO_CONSTRAINTS = {
   echoCancellation: true,
   noiseSuppression: true,
-  autoGainControl: false,
+  autoGainControl: true,
   channelCount: 1,
   sampleRate: 16000,
 };

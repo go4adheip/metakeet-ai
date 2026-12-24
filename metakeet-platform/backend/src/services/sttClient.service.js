@@ -3,23 +3,33 @@ import { env } from "../config/env.js";
 import { pool } from "../db/pool.js";
 import { HttpError } from "../middleware/errorHandler.js";
 
+const CORE_DOMAIN_HOTWORDS = ["METAKEET AI", "MOM", "rupees", "action items"];
+
 /**
- * Builds an initial_prompt string with company employee and department names
- * to improve Whisper proper-noun spelling without altering transcription rules.
+ * Builds a compact hotwords string using core domain terminology plus
+ * explicit caller hints. Directory employee/department names are excluded
+ * by default so Whisper does not inject unrelated names into quiet or
+ * low-confidence speech spans.
  */
-export async function buildCompanyVocabularyPrompt(companyId, userHints = "") {
-  let terms = [];
-  try {
-    const [usersRes, deptRes] = await Promise.all([
-      pool.query(`SELECT name FROM users WHERE company_id = $1 LIMIT 40`, [companyId]),
-      pool.query(`SELECT name FROM departments WHERE company_id = $1 LIMIT 20`, [companyId]),
-    ]);
-    terms = [
-      ...usersRes.rows.map((r) => r.name),
-      ...deptRes.rows.map((r) => r.name),
-    ].filter(Boolean);
-  } catch {
-    terms = [];
+export async function buildCompanyVocabularyPrompt(
+  companyId,
+  userHints = "",
+  { includeDirectory = false } = {}
+) {
+  let terms = [...CORE_DOMAIN_HOTWORDS];
+  if (includeDirectory && companyId) {
+    try {
+      const [usersRes, deptRes] = await Promise.all([
+        pool.query(`SELECT name FROM users WHERE company_id = $1 LIMIT 40`, [companyId]),
+        pool.query(`SELECT name FROM departments WHERE company_id = $1 LIMIT 20`, [companyId]),
+      ]);
+      terms.push(
+        ...usersRes.rows.map((r) => r.name),
+        ...deptRes.rows.map((r) => r.name)
+      );
+    } catch {
+      // Non-fatal: fall back to core domain terms and caller hints.
+    }
   }
 
   const termsSet = new Set(terms.map((t) => String(t).trim()).filter(Boolean));
@@ -27,10 +37,11 @@ export async function buildCompanyVocabularyPrompt(companyId, userHints = "") {
   if (cleanHints) {
     for (const h of cleanHints.split(",")) {
       const clean = h.trim();
-      if (clean) termsSet.add(clean);
+      if (clean && clean.length <= 40) termsSet.add(clean);
+      if (termsSet.size >= 16) break;
     }
   }
-  return [...termsSet].join(", ");
+  return [...termsSet].join(", ").slice(0, 200);
 }
 
 /**

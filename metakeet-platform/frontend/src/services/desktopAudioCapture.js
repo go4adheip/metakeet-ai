@@ -21,7 +21,7 @@ export async function createMixedParticipantAudioStream({
       audio: {
         echoCancellation: true,
         noiseSuppression: true,
-        autoGainControl: false,
+        autoGainControl: true,
         channelCount: 1,
       },
     });

@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 from typing import Optional
+import wave
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,6 +21,14 @@ FALLBACK_MODEL_SIZE = os.getenv("WHISPER_FALLBACK_MODEL_SIZE", "tiny").strip() o
 DEVICE = os.getenv("WHISPER_DEVICE", "cpu").strip() or "cpu"
 COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8").strip() or "int8"
 CPU_THREADS = max(1, int(os.getenv("WHISPER_CPU_THREADS", "2")))
+VAD_THRESHOLD = float(os.getenv("WHISPER_VAD_THRESHOLD", "0.25"))
+VAD_MIN_SILENCE_MS = int(os.getenv("WHISPER_VAD_MIN_SILENCE_MS", "500"))
+VAD_SPEECH_PAD_MS = int(os.getenv("WHISPER_VAD_SPEECH_PAD_MS", "400"))
+NO_SPEECH_THRESHOLD = float(os.getenv("WHISPER_NO_SPEECH_THRESHOLD", "0.70"))
+LOG_PROB_THRESHOLD = float(os.getenv("WHISPER_LOG_PROB_THRESHOLD", "-1.20"))
+SEGMENT_MAX_NO_SPEECH_PROB = float(os.getenv("WHISPER_MAX_NO_SPEECH_PROB", "0.75"))
+SEGMENT_MIN_AVG_LOGPROB = float(os.getenv("WHISPER_MIN_AVG_LOGPROB", "-1.25"))
+MAX_GAIN_LINEAR = 15.85  # +24 dB cap so room silence is never over-amplified
 ENABLE_OCR = os.getenv("ENABLE_OCR", "false").strip().lower() in {"1", "true", "yes"}
 PRELOAD_WHISPER_MODEL = (
     os.getenv("PRELOAD_WHISPER_MODEL", "false").strip().lower() in {"1", "true", "yes"}
@@ -114,10 +123,95 @@ def clean_segment_text(text: str) -> str:
     return cleaned
 
 
+def _normalize_audio_with_pyav(src_path: str):
+    """Pure-Python fallback using PyAV + NumPy when ffmpeg is unavailable.
+
+    Decodes to 16 kHz mono float32, removes low-frequency rumble (~70 Hz
+    linear-phase high-pass), applies bounded linear peak normalization
+    (capped at +24 dB, skipping pure silence < -54 dBFS), and writes a
+    16-bit PCM WAV temp file so memory stays bounded before Whisper runs.
+    """
+    import av
+    import numpy as np
+
+    container = None
+    chunks = []
+    try:
+        container = av.open(src_path)
+        if not container.streams.audio:
+            return src_path, False
+        resampler = av.AudioResampler(format="flt", layout="mono", rate=16000)
+        for frame in container.decode(audio=0):
+            for rframe in resampler.resample(frame):
+                chunks.append(rframe.to_ndarray().reshape(-1).copy())
+        for rframe in resampler.resample(None):
+            chunks.append(rframe.to_ndarray().reshape(-1).copy())
+    except Exception:
+        return src_path, False
+    finally:
+        if container is not None:
+            try:
+                container.close()
+            except Exception:
+                pass
+
+    if not chunks:
+        return src_path, False
+
+    sig = np.concatenate(chunks).astype(np.float32, copy=False)
+    chunks.clear()
+    del chunks
+
+    if sig.size == 0:
+        return src_path, False
+
+    # Lightweight linear-phase ~70 Hz high-pass filter (subtract 101-sample moving average at 16 kHz)
+    # to remove DC offset, AC hum, and desk rumble without distorting speech formants.
+    win = 101
+    if sig.size > win:
+        kernel = np.full(win, 1.0 / win, dtype=np.float32)
+        low = np.convolve(sig, kernel, mode="same")
+        sig = sig - low
+        del low, kernel
+
+    peak = float(np.max(np.abs(sig)))
+    # Skip gain amplification for pure silence/noise floor (< -54 dBFS).
+    if peak >= 0.002:
+        # Blend robustness against a single isolated click with true peak headroom.
+        ref_peak = max(float(np.percentile(np.abs(sig), 99.9)), peak * 0.5)
+        gain = min(0.89 / ref_peak, MAX_GAIN_LINEAR) if ref_peak > 1e-6 else 1.0
+        if gain > 1.05:
+            sig = np.clip(sig * gain, -0.99, 0.99)
+
+    pcm16 = (np.clip(sig, -1.0, 1.0) * 32767.0).astype("<i2")
+    del sig
+
+    norm = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
+    norm_path = norm.name
+    norm.close()
+    try:
+        with wave.open(norm_path, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(pcm16.tobytes())
+        del pcm16
+        if os.path.exists(norm_path) and os.path.getsize(norm_path) > 44:
+            return norm_path, True
+    except Exception:
+        pass
+    if os.path.exists(norm_path):
+        try:
+            os.remove(norm_path)
+        except OSError:
+            pass
+    return src_path, False
+
+
 def _normalize_audio_for_whisper(src_path: str):
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:
-        return src_path, False
+        return _normalize_audio_with_pyav(src_path)
 
     norm = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
     norm_path = norm.name
@@ -152,13 +246,13 @@ def _normalize_audio_for_whisper(src_path: str):
             os.remove(norm_path)
         except OSError:
             pass
-    return src_path, False
+    return _normalize_audio_with_pyav(src_path)
 
 
 def _run_whisper_transcription(tmp_path: str, lang_code: str, hotword_terms: str):
     model = get_model()
     audio_path, cleanup_norm = _normalize_audio_for_whisper(tmp_path)
-    clean_hotwords = re.sub(r"\s+", " ", hotword_terms or "").strip()[:300] or None
+    clean_hotwords = re.sub(r"\s+", " ", hotword_terms or "").strip()[:200] or None
     segments_iter, info = model.transcribe(
         audio_path,
         language=None if lang_code == "auto" else lang_code,
@@ -166,19 +260,19 @@ def _run_whisper_transcription(tmp_path: str, lang_code: str, hotword_terms: str
         best_of=5,
         temperature=0.0,
         condition_on_previous_text=False,
-        initial_prompt="Microsoft Teams meeting minutes, decisions, budgets in rupees, action items, owners, and deadlines.",
+        initial_prompt="Business meeting transcript with decisions, budgets, action items, owners, and deadlines.",
         hotwords=clean_hotwords,
         vad_filter=True,
         vad_parameters={
-            "min_silence_duration_ms": 400,
-            "speech_pad_ms": 350,
-            "threshold": 0.38,
+            "min_silence_duration_ms": VAD_MIN_SILENCE_MS,
+            "speech_pad_ms": VAD_SPEECH_PAD_MS,
+            "threshold": VAD_THRESHOLD,
         },
-        hallucination_silence_threshold=1.5,
+        hallucination_silence_threshold=2.0,
         repetition_penalty=1.05,
         no_repeat_ngram_size=3,
-        no_speech_threshold=0.55,
-        log_prob_threshold=-1.0,
+        no_speech_threshold=NO_SPEECH_THRESHOLD,
+        log_prob_threshold=LOG_PROB_THRESHOLD,
         compression_ratio_threshold=2.2,
     )
 
@@ -188,9 +282,9 @@ def _run_whisper_transcription(tmp_path: str, lang_code: str, hotword_terms: str
 
     try:
         for seg in segments_iter:
-            if getattr(seg, "no_speech_prob", 0.0) > 0.6:
+            if getattr(seg, "no_speech_prob", 0.0) > SEGMENT_MAX_NO_SPEECH_PROB:
                 continue
-            if getattr(seg, "avg_logprob", 0.0) < -1.05:
+            if getattr(seg, "avg_logprob", 0.0) < SEGMENT_MIN_AVG_LOGPROB:
                 continue
             text = re.sub(r"(\d),\s+(\d{3})\b", r"\1,\2", clean_segment_text(seg.text))
             if not text:
