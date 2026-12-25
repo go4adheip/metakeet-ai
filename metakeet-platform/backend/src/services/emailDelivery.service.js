@@ -3,6 +3,7 @@ import { pool } from "../db/pool.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import { writeAuditLog } from "./audit.js";
 import { decryptToken, encryptToken } from "./tokenCrypto.js";
+import { graphFetch } from "../modules/integrations/teamsGraph.service.js";
 
 async function refreshOutlookAccessToken({ companyId, integ, tokenData }) {
   if (!tokenData?.refresh_token || !env.azureClientId || !env.azureClientSecret) {
@@ -20,7 +21,7 @@ async function refreshOutlookAccessToken({ companyId, integ, tokenData }) {
       (env.allowPersonalMsAccounts ? "common" : "");
   if (!tenantId) return tokenData.access_token || "";
 
-  const refreshRes = await fetch(
+  const refreshRes = await graphFetch(
     `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`,
     {
       method: "POST",
@@ -34,7 +35,9 @@ async function refreshOutlookAccessToken({ companyId, integ, tokenData }) {
           "openid profile offline_access User.Read Mail.Send Mail.ReadWrite",
         grant_type: "refresh_token",
       }),
-    }
+    },
+    15000,
+    "Outlook OAuth token refresh"
   );
   const refreshed = await refreshRes.json().catch(() => ({}));
   if (!refreshRes.ok || !refreshed.access_token) {
@@ -186,25 +189,35 @@ export async function deliverApprovedEmailDraft({
       saveToSentItems: true,
     });
 
-    let mailRes = await fetch("https://graph.microsoft.com/v1.0/me/sendMail", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-      },
-      body: sendPayload,
-    });
-
-    if (mailRes.status === 401 && tokenData.refresh_token) {
-      accessToken = await refreshOutlookAccessToken({ companyId, integ, tokenData });
-      mailRes = await fetch("https://graph.microsoft.com/v1.0/me/sendMail", {
+    let mailRes = await graphFetch(
+      "https://graph.microsoft.com/v1.0/me/sendMail",
+      {
         method: "POST",
         headers: {
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json",
         },
         body: sendPayload,
-      });
+      },
+      15000,
+      "Microsoft Graph sendMail"
+    );
+
+    if (mailRes.status === 401 && tokenData.refresh_token) {
+      accessToken = await refreshOutlookAccessToken({ companyId, integ, tokenData });
+      mailRes = await graphFetch(
+        "https://graph.microsoft.com/v1.0/me/sendMail",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: sendPayload,
+        },
+        15000,
+        "Microsoft Graph sendMail"
+      );
     }
 
     if (!mailRes.ok) {

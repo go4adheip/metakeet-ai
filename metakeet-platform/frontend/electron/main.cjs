@@ -600,7 +600,7 @@ function createWindow() {
     height: 920,
     minWidth: 1080,
     minHeight: 720,
-    title: "METAKEET AI — Enterprise Platform",
+    title: "METAKEET AI — Personal Demo",
     ...(windowIcon && !windowIcon.isEmpty() ? { icon: windowIcon } : {}),
     webPreferences: {
       nodeIntegration: false,

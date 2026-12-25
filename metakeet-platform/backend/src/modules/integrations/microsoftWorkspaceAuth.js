@@ -91,7 +91,7 @@ export function validateWorkspaceMicrosoftAccount({
   if (isPersonal) {
     return {
       valid: false,
-      reason: `Personal account "${email}" is not permitted. Only an official workspace team email${
+      reason: `Personal account "${email}" is not permitted. Only a work/school email${
         normalizedWorkspaceDomain ? ` (@${normalizedWorkspaceDomain})` : ""
       } can connect to Microsoft Teams.`,
     };
@@ -105,7 +105,7 @@ export function validateWorkspaceMicrosoftAccount({
   ) {
     return {
       valid: false,
-      reason: `Account "${email}" does not belong to your workspace domain "@${normalizedWorkspaceDomain}". Use an official workspace team email address.`,
+      reason: `Account "${email}" does not belong to your configured workspace domain "@${normalizedWorkspaceDomain}". Use a matching work/school email address.`,
     };
   }
 
