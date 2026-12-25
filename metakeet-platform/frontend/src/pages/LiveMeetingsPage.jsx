@@ -1333,7 +1333,7 @@ export function LiveMeetingsPage() {
                   } — ready to fetch online meetings via Microsoft Graph.`
                 : teamsStatus?.allowPersonalAccounts
                 ? "Microsoft Teams OAuth not connected yet. Personal or workspace Microsoft emails are allowed for testing under Integrations."
-                : `Microsoft Teams OAuth not connected yet. Connect with an official workspace team email${
+                : `Microsoft Teams OAuth not connected yet. Connect with a Microsoft 365 work/school email${
                     teamsStatus?.workspaceDomain
                       ? ` (@${teamsStatus.workspaceDomain})`
                       : ""

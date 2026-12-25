@@ -82,7 +82,7 @@ export function Sidebar() {
         </div>
         <div className="brand-text">
           <h2>METAKEET AI</h2>
-          <span>ENTERPRISE PLATFORM</span>
+          <span>PERSONAL DEMO PROJECT</span>
         </div>
         <button
           type="button"
@@ -100,10 +100,10 @@ export function Sidebar() {
             <Building2 size={15} />
           </div>
           <div className="workspace-text">
-            <span className="workspace-kicker">COMPANY TENANT</span>
+            <span className="workspace-kicker">DEMO WORKSPACE</span>
             <strong>{company.name}</strong>
             <small>
-              {company.domain} · {company.planName || "Free Unlimited"}
+              {company.domain} · {company.planName || "Free Demo"}
             </small>
           </div>
         </div>

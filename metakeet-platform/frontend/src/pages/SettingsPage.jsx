@@ -64,6 +64,25 @@ export function SettingsPage() {
         <div className="content-card">
           <div className="card-heading">
             <div>
+              <h3>About This Demonstration Project</h3>
+              <p>
+                METAKEET AI is a standalone personal demonstration project built with
+                React, Express, PostgreSQL, Faster-Whisper STT, Gemini API, and
+                optional Microsoft Graph integrations.
+              </p>
+            </div>
+            <StatusBadge label="Personal Demo" variant="blue" />
+          </div>
+          <p style={{ fontSize: 13, opacity: 0.85, margin: 0 }}>
+            Disclaimer: This project is independently developed for personal
+            demonstration and evaluation only. It does not represent any company
+            ownership, endorsement, partnership, or official product release.
+          </p>
+        </div>
+
+        <div className="content-card">
+          <div className="card-heading">
+            <div>
               <h3>
                 Subscription & Access:{" "}
                 {company?.subscription?.planName || company?.planName || "Free Unlimited"}{" "}
@@ -71,9 +90,10 @@ export function SettingsPage() {
               </h3>
               <p>
                 {company?.subscription?.billingCycle ||
-                  "Free Forever (Internal Enterprise)"}{" "}
-                — Unlimited users and unrestricted access to all AI, Voice-to-Text,
-                Meeting Memory, Commitment Tracking, and Microsoft Teams features.
+                  "Personal Demo Mode (Free)"}{" "}
+                — Independent demonstration workspace with AI Summaries (Gemini),
+                Voice-to-Text (Faster-Whisper), Meeting Memory, Action Items, and
+                Microsoft 365 integration support.
               </p>
             </div>
             <StatusBadge label="Free · Unlimited Access" variant="success" />
@@ -88,7 +108,7 @@ export function SettingsPage() {
               variant="success"
             />
             <StatusBadge
-              label="Zero Paid Cloud AI APIs"
+              label="Standalone Personal Demo"
               variant="neutral"
             />
           </div>

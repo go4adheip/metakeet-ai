@@ -1,7 +1,7 @@
 /**
- * Single source of truth for METAKEET AI's internal Free Unlimited plan.
- * All platform features are unlocked at ₹0/month with no artificial usage caps;
- * throughput is governed only by local server hardware capacity.
+ * Single source of truth for METAKEET AI's standalone personal demo Free Unlimited plan.
+ * All demonstration features are unlocked at ₹0/month with no artificial usage caps;
+ * throughput is governed only by local or hosted hardware capacity.
  */
 
 export const FREE_UNLIMITED_ENTITLEMENTS = Object.freeze({
@@ -26,7 +26,7 @@ export const FREE_UNLIMITED_FEATURES = Object.freeze([
   { key: "aiTranscription", label: "Faster-Whisper AI Transcription & Speaker Labels", limit: "Unlimited" },
   { key: "audioVideoIntelligence", label: "Audio, Video & PaddleOCR Screen Intelligence", limit: "Unlimited" },
   { key: "aiMeetingSummaries", label: "Structured AI Summaries & MOM Generation", limit: "Unlimited" },
-  { key: "meetingMemory", label: "Company-Wide Searchable Meeting Memory", limit: "Unlimited" },
+  { key: "meetingMemory", label: "Workspace Searchable Meeting Memory", limit: "Unlimited" },
   { key: "actionItems", label: "Automated Action Items & Status Tracking", limit: "Unlimited" },
   { key: "commitmentTracker", label: "Cross-Meeting Commitment Tracker", limit: "Unlimited" },
   { key: "aiWriter", label: "AI Writer & Business Communication Assistant", limit: "Unlimited" },
@@ -53,7 +53,7 @@ export function buildFreeUnlimitedSubscription(companyRow = {}) {
     planName: companyRow?.planName || companyRow?.plan_name || "Free Unlimited",
     monthlyPriceInr: 0,
     priceLabel: "₹0",
-    billingCycle: "Free Forever (Internal Enterprise)",
+    billingCycle: "Personal Demo Mode (Free)",
     seatLimit: null,
     seatLimitLabel: "Unlimited",
     usageCapLabel: "Unlimited (subject to local hardware capacity)",

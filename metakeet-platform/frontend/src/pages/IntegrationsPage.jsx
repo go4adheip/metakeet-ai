@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { Blocks, CalendarDays, Download, ExternalLink, Mail, Settings2, ShieldCheck, Video, X } from "lucide-react";
 
+const M365_PROVIDER_IDS = new Set(["int_teams", "int_outlook", "int_m365"]);
+
 function getProviderVisual(id) {
   if (id === "int_teams") return { Icon: Video, cls: "provider-badge-teams" };
   if (id === "int_outlook") return { Icon: Mail, cls: "provider-badge-outlook" };
-  if (id === "int_gmail") return { Icon: Mail, cls: "provider-badge-gmail" };
-  if (id === "int_gcal") return { Icon: CalendarDays, cls: "provider-badge-gcal" };
+  if (id === "int_m365") return { Icon: ShieldCheck, cls: "provider-badge-entra" };
+  if (id === "int_outlook_calendar") return { Icon: CalendarDays, cls: "provider-badge-calendar" };
   return { Icon: Blocks, cls: "" };
 }
 import { getBackendOrigin, platformApi } from "../services/api";
@@ -66,10 +68,8 @@ export function IntegrationsPage() {
   const openConfig = (item) => {
     setConfiguring(item);
     const backendOrigin = getBackendOrigin();
-    const isGoogle = item.id === "int_gmail" || item.id === "int_gcal";
-    const defaultRedirect = isGoogle
-      ? `${backendOrigin}/api/integrations/google/callback`
-      : teamsStatus?.redirectUri || `${backendOrigin}/api/integrations/microsoft/callback`;
+    const defaultRedirect =
+      teamsStatus?.redirectUri || `${backendOrigin}/api/integrations/microsoft/callback`;
     setForm({
       clientId: item.config?.clientId || "",
       tenantId: item.config?.tenantId || "",
@@ -141,11 +141,11 @@ export function IntegrationsPage() {
     <div>
       <div className="page-heading">
         <div>
-          <p className="eyebrow">OFFICIAL M365 & GOOGLE WORKSPACE OAUTH</p>
+          <p className="eyebrow">MICROSOFT 365 &amp; TEAMS OAUTH</p>
           <h1>Integrations</h1>
           <p>
-            Configure Microsoft 365 tenant authorization, Outlook, Gmail, and
-            Google Calendar. Status stays disconnected until real OAuth succeeds.
+            Configure Microsoft 365 tenant authorization, Microsoft Teams, Outlook Mail,
+            Outlook Calendar, and Entra ID. Status stays disconnected until real OAuth succeeds.
           </p>
         </div>
       </div>
@@ -207,7 +207,7 @@ export function IntegrationsPage() {
                   teamsStatus.connectedAccountType === "personal"
                     ? " (Personal Outlook)"
                     : teamsStatus.connectedAccountType === "workspace"
-                    ? " (Official M365)"
+                    ? " (M365 Work/School)"
                     : ""
                 }`}
                 variant="success"
@@ -224,11 +224,11 @@ export function IntegrationsPage() {
                     access is active, but Microsoft Graph Teams online-meeting and
                     transcript APIs (<code>OnlineMeetings.Read</code>,{" "}
                     <code>OnlineMeetingTranscript.Read.All</code>) are only supported on
-                    official Microsoft 365 work/school accounts.
+                    Microsoft 365 work/school accounts.
                   </>
                 ) : (
                   <>
-                    <strong>Official Microsoft 365 Account Connected:</strong> Authorized
+                    <strong>Microsoft 365 Work/School Account Connected:</strong> Authorized
                     for Microsoft Graph calendar, Teams online meetings, and meeting
                     transcript synchronization.
                   </>
@@ -236,20 +236,20 @@ export function IntegrationsPage() {
               ) : teamsStatus.allowPersonalAccounts ? (
                 <>
                   <strong>Personal Email Access Enabled:</strong> Personal Outlook/Hotmail
-                  accounts can connect for Calendar sync only, while official Microsoft
-                  365 work/school accounts support full Teams Meetings &amp; Graph
-                  Transcripts (when <code>AZURE_TENANT_ID</code> is set to your company
+                  accounts can connect for Calendar sync only, while Microsoft 365
+                  work/school accounts support full Teams Meetings &amp; Graph Transcripts
+                  (when <code>AZURE_TENANT_ID</code> is configured with a work/school
                   Entra Tenant ID).
                 </>
               ) : (
                 <>
                   <strong>Workspace Team Email Policy:</strong> Microsoft Teams & M365
-                  OAuth accepts only official workspace team email addresses
+                  OAuth accepts only work/school email addresses
                   {teamsStatus.workspaceDomain
                     ? ` (@${teamsStatus.workspaceDomain})`
                     : ""}{" "}
-                  belonging to your company Microsoft Entra tenant. Personal Outlook,
-                  Hotmail, Live, and Gmail accounts are automatically rejected.
+                  belonging to the configured Microsoft Entra tenant. Personal Outlook,
+                  Hotmail, and Live personal accounts are automatically rejected.
                 </>
               )}
             </span>
@@ -343,7 +343,7 @@ export function IntegrationsPage() {
               <h3>OAuth Check: {oauthCheck.name}</h3>
               <p>
                 {oauthCheck.configured
-                  ? "Credentials configured and ready for official OAuth consent."
+                  ? "Credentials configured and ready for OAuth consent."
                   : `Missing backend/.env credentials: ${(
                       oauthCheck.missingEnvVars || []
                     ).join(", ")}`}
@@ -366,7 +366,9 @@ export function IntegrationsPage() {
       )}
 
       <div className="integrations-grid">
-        {integrations.map((item) => {
+        {integrations
+          .filter((item) => M365_PROVIDER_IDS.has(item.id))
+          .map((item) => {
           const { Icon: ProviderIcon, cls: providerCls } = getProviderVisual(item.id);
           return (
           <div className="content-card integration-card" key={item.id}>
@@ -434,6 +436,40 @@ export function IntegrationsPage() {
           </div>
           );
         })}
+        {teamsStatus && (
+          <div className="content-card integration-card" key="int_outlook_calendar">
+            <div className="integration-top">
+              <div className="feature-icon provider-badge-calendar">
+                <CalendarDays size={18} />
+              </div>
+              <StatusBadge
+                label={teamsStatus.connected ? "Synced via Graph" : teamsStatus.status}
+                variant={teamsStatus.connected ? "success" : "warning"}
+              />
+            </div>
+            <span className="integration-cat">Calendar Sync</span>
+            <h3>Microsoft Outlook Calendar</h3>
+            <p style={{ fontSize: 12.5, marginTop: 4 }}>
+              {teamsStatus.connected
+                ? `Active via Microsoft Graph (Calendars.Read) — ${
+                    teamsStatus.syncedMeetingsCount || 0
+                  } synced meeting(s).`
+                : "Uses your Microsoft Teams (M365) OAuth connection with Calendars.Read scope."}
+            </p>
+            <div className="integration-footer header-actions mt-16">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => {
+                  const teamsCard = integrations.find((i) => i.id === "int_teams");
+                  if (teamsCard) openConfig(teamsCard);
+                }}
+              >
+                <Settings2 size={14} /> Manage M365 App
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {configuring && (
@@ -462,16 +498,14 @@ export function IntegrationsPage() {
                   onChange={(e) => setForm({ ...form, clientId: e.target.value })}
                 />
               </label>
-              {configuring.id !== "int_gmail" && (
-                <label>
-                  <span>Microsoft Entra Tenant ID (M365 only)</span>
-                  <input
-                    type="text"
-                    value={form.tenantId}
-                    onChange={(e) => setForm({ ...form, tenantId: e.target.value })}
-                  />
-                </label>
-              )}
+              <label>
+                <span>Microsoft Entra Tenant ID (M365 only)</span>
+                <input
+                  type="text"
+                  value={form.tenantId}
+                  onChange={(e) => setForm({ ...form, tenantId: e.target.value })}
+                />
+              </label>
               <label>
                 <span>Redirect URI</span>
                 <input

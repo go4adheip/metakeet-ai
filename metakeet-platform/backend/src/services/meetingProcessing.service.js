@@ -226,23 +226,87 @@ export async function generateMeetingSummaryFromDb({
       ? `${env.llmApiUrl}/v1/chat/completions`
       : `${env.llmApiUrl}/chat/completions`;
 
-  const llmRes = await fetch(llmEndpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(env.llmApiKey ? { Authorization: `Bearer ${env.llmApiKey}` } : {}),
-    },
-    body: JSON.stringify({
-      model: env.llmModel,
-      temperature: 0.0,
-      messages: [{ role: "user", content: prompt }],
-      response_format: { type: "json_object" },
-    }),
-    signal: AbortSignal.timeout(env.llmTimeoutMs),
+  let safeLlmHost = "configured LLM endpoint";
+  try {
+    safeLlmHost = new URL(llmEndpoint).host;
+  } catch {
+    safeLlmHost = "invalid-url";
+  }
+
+  const requestBody = JSON.stringify({
+    model: env.llmModel,
+    temperature: 0.0,
+    messages: [{ role: "user", content: prompt }],
+    response_format: { type: "json_object" },
   });
 
+  const executeLlmFetch = () =>
+    fetch(llmEndpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(env.llmApiKey ? { Authorization: `Bearer ${env.llmApiKey}` } : {}),
+      },
+      body: requestBody,
+      signal: AbortSignal.timeout(env.llmTimeoutMs),
+    });
+
+  const llmStartedAt = Date.now();
+  let llmRes;
+  try {
+    llmRes = await executeLlmFetch();
+  } catch (err) {
+    const causeCode = err?.cause?.code || "";
+    const isTransientReset =
+      causeCode === "ECONNRESET" ||
+      causeCode === "ETIMEDOUT" ||
+      causeCode === "EPIPE";
+    if (isTransientReset) {
+      await new Promise((r) => setTimeout(r, 400));
+      try {
+        llmRes = await executeLlmFetch();
+      } catch (retryErr) {
+        err = retryErr;
+      }
+    }
+    if (!llmRes) {
+      const elapsedMs = Date.now() - llmStartedAt;
+      const finalCode = err?.cause?.code || "";
+      console.error(
+        `[LLM] Request failed (${env.llmProvider}/${env.llmModel} -> ${safeLlmHost}) after ${elapsedMs}ms: ${err?.name || "Error"} ${finalCode} ${err?.message || ""}`.trim()
+      );
+      if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+        throw new HttpError(
+          504,
+          `LLM provider (${env.llmProvider} @ ${safeLlmHost}) timed out after ${Math.round(env.llmTimeoutMs / 1000)}s.`
+        );
+      }
+      throw new HttpError(
+        502,
+        `Unable to reach LLM provider (${env.llmProvider} @ ${safeLlmHost})${
+          finalCode ? ` [${finalCode}]` : ""
+        }. Verify LLM_PROVIDER, LLM_API_URL, and network connectivity.`
+      );
+    }
+  }
+
   if (!llmRes.ok) {
-    throw new HttpError(502, `LLM endpoint returned HTTP ${llmRes.status}`);
+    const errText = await llmRes.text().catch(() => "");
+    let detail = "";
+    try {
+      const parsedErr = JSON.parse(errText);
+      detail =
+        parsedErr?.error?.message ||
+        (Array.isArray(parsedErr) ? parsedErr[0]?.error?.message : "") ||
+        parsedErr?.message ||
+        "";
+    } catch {
+      detail = errText.slice(0, 240);
+    }
+    throw new HttpError(
+      502,
+      `LLM endpoint returned HTTP ${llmRes.status}${detail ? `: ${detail}` : ""}`
+    );
   }
 
   const payload = await llmRes.json();
@@ -330,30 +394,67 @@ export async function resolveMeetingSenderIdentity({
     cleanCandidate.toLowerCase() === "n8n automation" ||
     cleanCandidate.toLowerCase() === "metakeet ai";
 
+  let companyName = "";
+  try {
+    const compRes = await pool.query(
+      `SELECT name FROM companies WHERE id = $1 LIMIT 1`,
+      [companyId]
+    );
+    companyName = String(compRes.rows[0]?.name || "").trim();
+  } catch {
+    companyName = "";
+  }
+
   if (!isGenericAutomation) {
-    return { userId, name: cleanCandidate };
+    let title = "";
+    let email = "";
+    if (userId) {
+      try {
+        const uRes = await pool.query(
+          `SELECT title, email FROM users WHERE id = $1 AND company_id = $2 LIMIT 1`,
+          [userId, companyId]
+        );
+        title = String(uRes.rows[0]?.title || "").trim();
+        email = String(uRes.rows[0]?.email || "").trim();
+      } catch {
+        // Keep clean fallback when DB lookup is unavailable
+      }
+    }
+    return { userId, name: cleanCandidate, title, email, companyName };
   }
 
   if (userId) {
     const uRes = await pool.query(
-      `SELECT id, name FROM users WHERE id = $1 AND company_id = $2 LIMIT 1`,
+      `SELECT id, name, title, email FROM users WHERE id = $1 AND company_id = $2 LIMIT 1`,
       [userId, companyId]
     );
     if (uRes.rows[0]?.name) {
-      return { userId: uRes.rows[0].id, name: uRes.rows[0].name };
+      return {
+        userId: uRes.rows[0].id,
+        name: uRes.rows[0].name,
+        title: String(uRes.rows[0].title || "").trim(),
+        email: String(uRes.rows[0].email || "").trim(),
+        companyName,
+      };
     }
   }
 
   if (meetingId) {
     const mUser = await pool.query(
-      `SELECT u.id, u.name
+      `SELECT u.id, u.name, u.title, u.email
        FROM meetings m
        JOIN users u ON u.id = m.created_by_user_id
        WHERE m.id = $1 AND m.company_id = $2 LIMIT 1`,
       [meetingId, companyId]
     );
     if (mUser.rows[0]?.name) {
-      return { userId: mUser.rows[0].id, name: mUser.rows[0].name };
+      return {
+        userId: mUser.rows[0].id,
+        name: mUser.rows[0].name,
+        title: String(mUser.rows[0].title || "").trim(),
+        email: String(mUser.rows[0].email || "").trim(),
+        companyName,
+      };
     }
   }
 
@@ -372,12 +473,18 @@ export async function resolveMeetingSenderIdentity({
   for (const row of intRes.rows) {
     const tok = decryptToken(row.tokenEncrypted);
     if (tok?.connected_name && String(tok.connected_name).trim()) {
-      return { userId, name: String(tok.connected_name).trim() };
+      return {
+        userId,
+        name: String(tok.connected_name).trim(),
+        title: "",
+        email: String(tok.connected_email || "").trim(),
+        companyName,
+      };
     }
   }
 
   const adminRes = await pool.query(
-    `SELECT id, name
+    `SELECT id, name, title, email
      FROM users
      WHERE company_id = $1 AND status = 'Active'
      ORDER BY CASE WHEN role = 'Super Admin' THEN 0 WHEN role = 'Company Admin' THEN 1 ELSE 2 END,
@@ -386,10 +493,16 @@ export async function resolveMeetingSenderIdentity({
     [companyId]
   );
   if (adminRes.rows[0]?.name) {
-    return { userId: userId || adminRes.rows[0].id, name: adminRes.rows[0].name };
+    return {
+      userId: userId || adminRes.rows[0].id,
+      name: adminRes.rows[0].name,
+      title: String(adminRes.rows[0].title || "").trim(),
+      email: String(adminRes.rows[0].email || "").trim(),
+      companyName,
+    };
   }
 
-  return { userId, name: "METAKEET AI" };
+  return { userId, name: "METAKEET AI", title: "", email: "", companyName };
 }
 
 export async function createOrUpdateMeetingEmailDraft({
@@ -436,6 +549,14 @@ export async function createOrUpdateMeetingEmailDraft({
       )
     : ["- No action items assigned"];
 
+  const signatureLines = [
+    "Regards,",
+    sender.name,
+    sender.title || null,
+    sender.companyName || null,
+    sender.email || null,
+  ].filter(Boolean);
+
   const body = [
     "Dear Team,",
     "",
@@ -455,8 +576,7 @@ export async function createOrUpdateMeetingEmailDraft({
     "",
     "Please review and confirm your action item deadlines.",
     "",
-    "Regards,",
-    sender.name,
+    ...signatureLines,
   ].join("\n");
 
   if (existing.rows[0]) {

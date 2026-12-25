@@ -15,10 +15,10 @@
   },
   "name": {
     "short": "METAKEET AI",
-    "full": "METAKEET AI — Enterprise Meeting Intelligence"
+    "full": "METAKEET AI — Meeting Intelligence Demo"
   },
   "description": {
-    "short": "Microsoft 365 tenant-authorized meeting intelligence & action tracking.",
+    "short": "Standalone meeting intelligence & action tracking demo.",
     "full": "Captures permitted Microsoft Teams meeting transcripts, tracks commitments in PostgreSQL, and prepares human-approved follow-up emails."
   },
   "accentColor": "#2563EB",

@@ -1,6 +1,8 @@
-# METAKEET AI Platform (Independent Production Architecture)
+# METAKEET AI Platform (Standalone Personal Demonstration Project)
 
-Zero demo data, zero in-memory fallback, PostgreSQL-backed enterprise meeting intelligence & Universal Voice-to-Text platform.
+A standalone personal demonstration project for PostgreSQL-backed meeting intelligence, Faster-Whisper speech-to-text, Gemini AI summarization, action-item tracking, and optional Microsoft 365 (Teams/Outlook) integrations.
+
+> **Disclaimer:** This is an independent personal demonstration project. It is not affiliated with, endorsed by, owned by, or an official product of any company.
 
 ## Structure
 - `backend/` — Node.js + Express + PostgreSQL (`src/db/migrations/001_init.sql`)

@@ -1092,13 +1092,6 @@ export function MeetingDetailPage() {
                       >
                         <Send size={14} /> Send via Outlook
                       </button>
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        onClick={() => setConfirmProvider("Gmail")}
-                      >
-                        <Send size={14} /> Send via Gmail
-                      </button>
                     </div>
                   )}
                 </div>

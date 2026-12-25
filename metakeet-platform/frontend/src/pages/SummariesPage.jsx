@@ -95,7 +95,7 @@ export function SummariesPage() {
   const handleGenerateAI = async () => {
     if (!selectedMeetingId) return;
     setError("");
-    setFeedback("Generating AI Summary with local Qwen LLM...");
+    setFeedback("Generating AI Summary with Gemini...");
     setGenerating(true);
     try {
       const res = await platformApi.generateSummary(selectedMeetingId);
@@ -160,6 +160,11 @@ export function SummariesPage() {
             className="secondary-button"
             disabled={!selectedMeetingId || generating}
             onClick={handleGenerateAI}
+            title={
+              !selectedMeetingId
+                ? "Select a meeting first"
+                : "Generates an AI summary (transcribes stored recording first if needed)"
+            }
           >
             <Sparkles size={14} /> {generating ? "Generating..." : "Generate with LLM"}
           </button>
@@ -168,6 +173,7 @@ export function SummariesPage() {
             className="secondary-button"
             disabled={!summary}
             onClick={() => window.print()}
+            title={summary ? "Print or save summary as PDF" : "Generate or create a summary first"}
           >
             <Download size={14} /> Print / PDF
           </button>
@@ -176,6 +182,7 @@ export function SummariesPage() {
             className="primary-button"
             disabled={!selectedMeetingId}
             onClick={startEditor}
+            title={selectedMeetingId ? "Edit or manually author meeting summary" : "Select a meeting first"}
           >
             Edit / Create Summary
           </button>
@@ -272,11 +279,32 @@ export function SummariesPage() {
               </div>
             </div>
           ) : !summary ? (
-            <EmptyState
-              icon={FileText}
-              title="No summary stored for this meeting"
-              description="Click Generate with LLM to create an AI summary, or Edit / Create Summary to author one manually."
-            />
+              <div className="empty-state">
+                <EmptyState
+                  icon={FileText}
+                  title="No summary stored for this meeting"
+                  description="Click Generate with LLM to transcribe any stored recording and generate an executive summary, or click Edit / Create Summary to author one manually."
+                  action={
+                    <div className="header-actions">
+                      <button
+                        type="button"
+                        className="primary-button"
+                        disabled={generating}
+                        onClick={handleGenerateAI}
+                      >
+                        <Sparkles size={14} /> {generating ? "Generating..." : "Generate with LLM"}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        onClick={startEditor}
+                      >
+                        Edit / Create Summary
+                      </button>
+                    </div>
+                  }
+                />
+              </div>
           ) : (
             <div className="summary-sections-grid">
               <div className="summary-block">

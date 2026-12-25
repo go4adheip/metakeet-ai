@@ -55,8 +55,15 @@ export function AuthPage() {
           </div>
           <div>
             <h1>METAKEET AI</h1>
-            <p>Where Every Conversation Becomes Action.</p>
+            <p>Personal Demonstration Project · AI Meeting Intelligence</p>
           </div>
+        </div>
+
+        <div className="info-banner mb-16">
+          <span>
+            Standalone personal demo project. Not affiliated with, endorsed by, or an
+            official product of any company.
+          </span>
         </div>
 
         <div className={`auth-db-banner ${pgConnected ? "ok" : "warn"}`}>
@@ -96,7 +103,7 @@ export function AuthPage() {
               setError("");
             }}
           >
-            Create Company Workspace
+            Create Workspace
           </button>
         </div>
 
@@ -113,7 +120,7 @@ export function AuthPage() {
                 onChange={(e) =>
                   setLoginForm({ ...loginForm, email: e.target.value })
                 }
-                placeholder="you@outlook.com or you@gmail.com"
+                placeholder="you@company.com or you@outlook.com"
               />
             </label>
             <label>
@@ -152,7 +159,7 @@ export function AuthPage() {
           <form className="form-stack" onSubmit={handleRegister}>
             <div className="form-two-col">
               <label>
-                <span>Company Name</span>
+                <span>Workspace Name</span>
                 <input
                   type="text"
                   required
@@ -160,11 +167,11 @@ export function AuthPage() {
                   onChange={(e) =>
                     setRegForm({ ...regForm, companyName: e.target.value })
                   }
-                  placeholder="Acme Corporation"
+                  placeholder="METAKEET Demo Workspace"
                 />
               </label>
               <label>
-                <span>Company Domain</span>
+                <span>Workspace Domain</span>
                 <input
                   type="text"
                   required
@@ -172,19 +179,19 @@ export function AuthPage() {
                   onChange={(e) =>
                     setRegForm({ ...regForm, domain: e.target.value })
                   }
-                  placeholder="acme.com"
+                  placeholder="demo.metakeet.local"
                 />
               </label>
             </div>
             <label>
-              <span>Industry (Optional)</span>
+              <span>Category / Purpose (Optional)</span>
               <input
                 type="text"
                 value={regForm.industry}
                 onChange={(e) =>
                   setRegForm({ ...regForm, industry: e.target.value })
                 }
-                placeholder="Software, Consulting, Finance..."
+                placeholder="Personal Demo, Research, Portfolio..."
               />
             </label>
             <div className="form-two-col">
@@ -209,7 +216,7 @@ export function AuthPage() {
                   onChange={(e) =>
                     setRegForm({ ...regForm, email: e.target.value })
                   }
-                  placeholder="you@outlook.com or you@gmail.com"
+                  placeholder="you@company.com or you@outlook.com"
                 />
               </label>
             </div>
@@ -228,7 +235,21 @@ export function AuthPage() {
             </label>
             <button type="submit" className="primary-button full-width" disabled={busy}>
               <ShieldCheck size={15} />
-              {busy ? "Creating Workspace..." : "Create Company Workspace"}
+              {busy ? "Creating Workspace..." : "Create Workspace"}
+            </button>
+            <button
+              type="button"
+              className="secondary-button full-width"
+              onClick={() =>
+                setRegForm((prev) => ({
+                  ...prev,
+                  companyName: "METAKEET Demo Workspace",
+                  domain: "demo.metakeet.local",
+                  industry: "Personal Demo",
+                }))
+              }
+            >
+              Fill Neutral Demo Workspace Details
             </button>
           </form>
         )}
